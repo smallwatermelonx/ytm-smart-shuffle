@@ -1,0 +1,354 @@
+import {
+  computeOriginalQueueSignature,
+  extractOriginalVideoIds,
+  selectRepresentativeSeeds,
+} from '../core/playlist-adapter';
+import { RecommendationProvider } from '../core/recommendation-provider';
+import {
+  bindCandidatesToSlots,
+  computeRemovableInsertedIndices,
+  computeUpcomingInsertionSlots,
+} from '../core/smart-shuffle-engine';
+import {
+  BRIDGE_CHANNEL,
+  DEFAULT_SETTINGS,
+  type ContentToPageMessage,
+  type EngineHealth,
+  type PageToContentMessage,
+  type PlaybackMode,
+  type RuntimeStatus,
+  type SmartShuffleSettings,
+} from '../core/types';
+import { createInnertubeTransport } from './innertube';
+import { YtmQueueAdapter } from './queue-adapter';
+import { PlayerUiInjector } from './ui-injector';
+
+const RECONCILE_DEBOUNCE_MS = 450;
+const STORE_POLL_INTERVAL_MS = 1000;
+const LOOKAHEAD_SLOTS = 2;
+
+export class SmartShuffleController {
+  private readonly queueAdapter = new YtmQueueAdapter();
+  private readonly recommendationProvider = new RecommendationProvider(
+    createInnertubeTransport()
+  );
+  private readonly ui: PlayerUiInjector;
+
+  private settings: SmartShuffleSettings = { ...DEFAULT_SETTINGS };
+  private knownPlaylistIds = new Set<string>();
+  private sessionInsertedIds = new Set<string>();
+  private activePlaylistId: string | null = null;
+  private lastOriginalSignature: string | null = null;
+  private health: EngineHealth = 'idle';
+  private lastError: string | null = null;
+
+  private isReconciling = false;
+  private pendingReconcile = false;
+  private debounceTimer: number | null = null;
+  private storePollTimer: number | null = null;
+  private subscribedToStore = false;
+
+  constructor() {
+    this.ui = new PlayerUiInjector(() => this.handleUiToggle());
+  }
+
+  start(): void {
+    window.addEventListener('message', this.handleWindowMessage);
+    window.addEventListener('yt-navigate-finish', this.handleNavigation);
+
+    this.ui.start();
+    this.tryAttachStore();
+    this.storePollTimer = window.setInterval(() => {
+      if (!this.subscribedToStore) {
+        this.tryAttachStore();
+      }
+    }, STORE_POLL_INTERVAL_MS);
+
+    this.postToContent({
+      channel: BRIDGE_CHANNEL,
+      source: 'page',
+      type: 'REQUEST_SETTINGS',
+    });
+  }
+
+  private tryAttachStore(): void {
+    if (this.subscribedToStore || !this.queueAdapter.isReady()) return;
+    this.subscribedToStore = this.queueAdapter.subscribe(() => {
+      this.scheduleReconcile();
+    });
+    if (this.subscribedToStore) {
+      this.scheduleReconcile();
+    }
+  }
+
+  private postToContent(msg: PageToContentMessage): void {
+    window.postMessage(msg, window.location.origin);
+  }
+
+  private handleWindowMessage = (event: MessageEvent): void => {
+    if (event.source !== window || event.origin !== window.location.origin) {
+      return;
+    }
+    const data = event.data as ContentToPageMessage | null;
+    if (!data || data.channel !== BRIDGE_CHANNEL || data.source !== 'content') {
+      return;
+    }
+
+    if (data.type === 'SETTINGS_SYNC') {
+      const wasEnabled = this.settings.enabled;
+      const intervalChanged = this.settings.interval !== data.settings.interval;
+      this.settings = data.settings;
+
+      this.syncUi();
+
+      if (wasEnabled && !this.settings.enabled) {
+        this.cleanupUnplayedRecommendations();
+      } else if (!wasEnabled && this.settings.enabled) {
+        this.activateSmartShuffle();
+      } else if (this.settings.enabled && intervalChanged) {
+        this.cleanupUnplayedRecommendations();
+        this.scheduleReconcile(150);
+      } else {
+        this.publishStatus();
+      }
+      return;
+    }
+
+    if (data.type === 'REQUEST_STATUS') {
+      this.publishStatus();
+      return;
+    }
+
+    if (data.type === 'CLEAR_HISTORY') {
+      this.settings = { ...this.settings, recentRecommendations: [] };
+      this.recommendationProvider.reset(this.activePlaylistId);
+      this.publishStatus();
+    }
+  };
+
+  private handleNavigation = (): void => {
+    this.syncUi();
+    this.scheduleReconcile(600);
+  };
+
+  private handleUiToggle(): void {
+    const nextEnabled = !this.settings.enabled;
+    this.settings = { ...this.settings, enabled: nextEnabled };
+    this.postToContent({
+      channel: BRIDGE_CHANNEL,
+      source: 'page',
+      type: 'UPDATE_SETTINGS',
+      patch: { enabled: nextEnabled },
+    });
+    this.syncUi();
+
+    if (nextEnabled) {
+      this.activateSmartShuffle();
+    } else {
+      this.cleanupUnplayedRecommendations();
+    }
+  }
+
+  private activateSmartShuffle(): void {
+    const snapshot = this.queueAdapter.getSnapshot(this.sessionInsertedIds);
+    // If queue is loaded and not yet shuffled, trigger native shuffle first
+    if (
+      snapshot.items.length > 1 &&
+      !snapshot.shuffleEnabled &&
+      !snapshot.isGenerating
+    ) {
+      this.queueAdapter.triggerNativeShuffle();
+      this.scheduleReconcile(1200);
+      return;
+    }
+    this.scheduleReconcile(200);
+  }
+
+  private cleanupUnplayedRecommendations(): void {
+    const snapshot = this.queueAdapter.getSnapshot(this.sessionInsertedIds);
+    const removableIndices = computeRemovableInsertedIndices(snapshot);
+    for (const idx of removableIndices) {
+      this.queueAdapter.removeTrack(idx);
+    }
+    this.health = 'idle';
+    this.lastError = null;
+    this.syncUi();
+    this.publishStatus();
+  }
+
+  private scheduleReconcile(delayMs: number = RECONCILE_DEBOUNCE_MS): void {
+    if (this.debounceTimer !== null) {
+      window.clearTimeout(this.debounceTimer);
+    }
+    this.debounceTimer = window.setTimeout(() => {
+      this.debounceTimer = null;
+      void this.reconcile();
+    }, delayMs);
+  }
+
+  private async reconcile(): Promise<void> {
+    if (this.isReconciling) {
+      this.pendingReconcile = true;
+      return;
+    }
+
+    this.isReconciling = true;
+    try {
+      const snapshot = this.queueAdapter.getSnapshot(this.sessionInsertedIds);
+
+      // Detect playlist switch or native queue regeneration
+      const signature = computeOriginalQueueSignature(snapshot);
+      if (snapshot.playlistId !== this.activePlaylistId) {
+        this.activePlaylistId = snapshot.playlistId;
+        this.knownPlaylistIds = extractOriginalVideoIds(snapshot);
+        this.sessionInsertedIds.clear();
+        this.recommendationProvider.reset(this.activePlaylistId);
+        this.lastOriginalSignature = signature;
+      } else {
+        for (const id of extractOriginalVideoIds(snapshot)) {
+          this.knownPlaylistIds.add(id);
+        }
+        if (
+          this.lastOriginalSignature &&
+          this.lastOriginalSignature !== signature
+        ) {
+          this.lastOriginalSignature = signature;
+        }
+      }
+
+      if (!this.settings.enabled) {
+        this.health = 'idle';
+        this.syncUi();
+        this.publishStatus();
+        return;
+      }
+
+      if (snapshot.isGenerating || snapshot.items.length === 0) {
+        this.health = 'idle';
+        this.syncUi();
+        this.publishStatus();
+        return;
+      }
+
+      const slots = computeUpcomingInsertionSlots({
+        snapshot,
+        interval: this.settings.interval,
+        lookaheadSlots: LOOKAHEAD_SLOTS,
+      });
+
+      if (slots.length === 0) {
+        this.health = 'active';
+        this.syncUi();
+        this.publishStatus();
+        return;
+      }
+
+      const queueVideoIds = new Set(snapshot.items.map((t) => t.videoId));
+      const recentHistoryIds = new Set(
+        this.settings.recentRecommendations.map((r) => r.videoId)
+      );
+      const seeds = selectRepresentativeSeeds(snapshot, 3);
+
+      const candidates = await this.recommendationProvider.takeCandidates(
+        slots.length,
+        snapshot.playlistId,
+        seeds,
+        {
+          playlistVideoIds: this.knownPlaylistIds,
+          queueVideoIds,
+          recentHistoryIds,
+          sessionInsertedIds: this.sessionInsertedIds,
+        }
+      );
+
+      if (candidates.length === 0) {
+        const providerErr = this.recommendationProvider.getLastError();
+        this.lastError = providerErr;
+        this.health = providerErr
+          ? 'degraded-error'
+          : 'degraded-no-candidates';
+        this.syncUi();
+        this.publishStatus();
+        return;
+      }
+
+      const plan = bindCandidatesToSlots(slots, candidates);
+      const newlyInsertedIds: string[] = [];
+
+      for (const step of plan) {
+        // Re-check enabled state before each async insertion
+        if (!this.settings.enabled) break;
+        const ok = await this.queueAdapter.insertTrack(
+          step.insertAtIndex,
+          step.candidate.videoId
+        );
+        if (ok) {
+          this.sessionInsertedIds.add(step.candidate.videoId);
+          newlyInsertedIds.push(step.candidate.videoId);
+        }
+      }
+
+      if (newlyInsertedIds.length > 0) {
+        this.postToContent({
+          channel: BRIDGE_CHANNEL,
+          source: 'page',
+          type: 'RECORD_RECOMMENDATIONS',
+          videoIds: newlyInsertedIds,
+        });
+      }
+
+      this.lastError = null;
+      this.health = 'active';
+      this.syncUi();
+      this.publishStatus();
+    } catch (err) {
+      this.lastError = err instanceof Error ? err.message : String(err);
+      this.health = 'degraded-error';
+      this.publishStatus();
+    } finally {
+      this.isReconciling = false;
+      if (this.pendingReconcile) {
+        this.pendingReconcile = false;
+        this.scheduleReconcile(300);
+      }
+    }
+  }
+
+  private computePlaybackMode(shuffleEnabled: boolean): PlaybackMode {
+    if (this.settings.enabled) return 'smart-shuffle';
+    return shuffleEnabled ? 'shuffle' : 'sequential';
+  }
+
+  private syncUi(): void {
+    this.ui.updateState({
+      enabled: this.settings.enabled,
+      language: this.settings.language,
+      insertedVideoIds: this.sessionInsertedIds,
+    });
+  }
+
+  private publishStatus(): void {
+    const snapshot = this.queueAdapter.getSnapshot(this.sessionInsertedIds);
+    const insertedInQueueCount = snapshot.items.filter(
+      (it) => it.isExtensionInserted && it.index > snapshot.currentIndex
+    ).length;
+
+    const status: RuntimeStatus = {
+      mode: this.computePlaybackMode(snapshot.shuffleEnabled),
+      enabled: this.settings.enabled,
+      interval: this.settings.interval,
+      playlistId: snapshot.playlistId,
+      insertedInQueueCount,
+      candidatePoolSize: this.recommendationProvider.getPoolSize(),
+      health: this.health,
+      lastError: this.lastError,
+    };
+
+    this.postToContent({
+      channel: BRIDGE_CHANNEL,
+      source: 'page',
+      type: 'STATUS_UPDATE',
+      status,
+    });
+  }
+}
