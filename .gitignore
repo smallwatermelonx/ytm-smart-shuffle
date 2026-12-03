@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+build/
+*.crx
+*.pem
+*.zip
+
+# Logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Local secrets / session captures (never commit)
+.env
+.env.*
+*.har
+cookies.json
+session*.json
+
+# Test artifacts
+coverage/
+test-results/
+playwright-report/
