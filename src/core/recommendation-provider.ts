@@ -10,22 +10,47 @@ export interface CandidateFilterContext {
   sessionInsertedIds: ReadonlySet<string>;
 }
 
+export interface RecommendationProviderOptions {
+  now?: () => number;
+  maxTransientRetries?: number;
+  baseCooldownMs?: number;
+}
+
+const DEFAULT_MAX_TRANSIENT_RETRIES = 3;
+const DEFAULT_BASE_COOLDOWN_MS = 15_000;
+
 /**
  * Maintains an ordered recommendation candidate pool for the active playlist.
- * Preserves YouTube Music's native recommendation ranking rather than randomly
- * shuffling candidates, and falls back from Playlist Radio (RDAMPL) to
- * Seed-Track Radio (RDAMVM) when needed.
+ * - Preserves YouTube Music's native recommendation ranking.
+ * - Falls back from Playlist Radio (RDAMPL) to Seed-Track Radio (RDAMVM).
+ * - Recovers from transient network errors via bounded retries + cooldown
+ *   instead of permanently exhausting recommendation sources on a single blip.
  */
 export class RecommendationProvider {
+  private readonly nowFn: () => number;
+  private readonly maxTransientRetries: number;
+  private readonly baseCooldownMs: number;
+
   private activePlaylistKey: string | null = null;
   private pool: RecommendationCandidate[] = [];
   private seenCandidateIds = new Set<string>();
   private playlistContinuation: string | null = null;
   private playlistRadioExhausted = false;
-  private triedSeedIds = new Set<string>();
+  private playlistRadioFailures = 0;
+  private playlistRadioCooldownUntil = 0;
+  private exhaustedSeedIds = new Set<string>();
+  private seedFailureCounts = new Map<string, number>();
   private lastError: string | null = null;
 
-  constructor(private readonly transport: RecommendationTransport) {}
+  constructor(
+    private readonly transport: RecommendationTransport,
+    options: RecommendationProviderOptions = {}
+  ) {
+    this.nowFn = options.now ?? (() => Date.now());
+    this.maxTransientRetries =
+      options.maxTransientRetries ?? DEFAULT_MAX_TRANSIENT_RETRIES;
+    this.baseCooldownMs = options.baseCooldownMs ?? DEFAULT_BASE_COOLDOWN_MS;
+  }
 
   getPoolSize(): number {
     return this.pool.length;
@@ -41,7 +66,10 @@ export class RecommendationProvider {
     this.seenCandidateIds.clear();
     this.playlistContinuation = null;
     this.playlistRadioExhausted = false;
-    this.triedSeedIds.clear();
+    this.playlistRadioFailures = 0;
+    this.playlistRadioCooldownUntil = 0;
+    this.exhaustedSeedIds.clear();
+    this.seedFailureCounts.clear();
     this.lastError = null;
   }
 
@@ -93,7 +121,7 @@ export class RecommendationProvider {
     this.ensureContext(contextKey);
     this.lastError = null;
 
-    // First prune any pooled items that became ineligible (e.g. user added them)
+    // Prune any pooled items that became ineligible (e.g. hydrated playlist IDs or user additions)
     this.pool = this.pool.filter((c) => this.isEligible(c.videoId, filter));
 
     if (this.pool.length < count) {
@@ -116,11 +144,14 @@ export class RecommendationProvider {
     seedVideoIds: string[],
     filter: CandidateFilterContext
   ): Promise<void> {
+    const now = this.nowFn();
+
     // 1. Primary: Playlist Radio (RDAMPL<playlistId>)
     const canTryPlaylistRadio =
       Boolean(playlistId) &&
       !this.playlistRadioExhausted &&
-      playlistId !== 'LM'; // Liked Music typically requires seed-track radio
+      playlistId !== 'LM' && // Liked Music requires seed-track radio
+      now >= this.playlistRadioCooldownUntil;
 
     if (canTryPlaylistRadio && playlistId) {
       try {
@@ -128,6 +159,8 @@ export class RecommendationProvider {
           playlistId,
           this.playlistContinuation
         );
+        this.playlistRadioFailures = 0;
+        this.playlistRadioCooldownUntil = 0;
         this.enqueueCandidates(res.candidates, filter);
         this.playlistContinuation = res.continuationToken;
         if (!res.continuationToken || res.candidates.length === 0) {
@@ -135,7 +168,14 @@ export class RecommendationProvider {
         }
       } catch (err) {
         this.lastError = err instanceof Error ? err.message : String(err);
-        this.playlistRadioExhausted = true;
+        this.playlistRadioFailures++;
+        if (this.playlistRadioFailures >= this.maxTransientRetries) {
+          this.playlistRadioExhausted = true;
+        } else {
+          const delay =
+            this.baseCooldownMs * Math.pow(2, this.playlistRadioFailures - 1);
+          this.playlistRadioCooldownUntil = now + delay;
+        }
       }
     }
 
@@ -144,14 +184,20 @@ export class RecommendationProvider {
     // 2. Fallback / Secondary: Seed-Track Radio (RDAMVM<videoId>)
     for (const seedId of seedVideoIds) {
       if (this.pool.length >= minNeeded) break;
-      if (!seedId || this.triedSeedIds.has(seedId)) continue;
-      this.triedSeedIds.add(seedId);
+      if (!seedId || this.exhaustedSeedIds.has(seedId)) continue;
 
       try {
         const res = await this.transport.fetchSeedRadio(seedId, null);
+        this.exhaustedSeedIds.add(seedId);
+        this.seedFailureCounts.delete(seedId);
         this.enqueueCandidates(res.candidates, filter);
       } catch (err) {
         this.lastError = err instanceof Error ? err.message : String(err);
+        const failures = (this.seedFailureCounts.get(seedId) ?? 0) + 1;
+        this.seedFailureCounts.set(seedId, failures);
+        if (failures >= this.maxTransientRetries) {
+          this.exhaustedSeedIds.add(seedId);
+        }
       }
     }
   }

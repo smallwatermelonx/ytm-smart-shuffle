@@ -74,9 +74,10 @@ npm run build       # 构建生产环境 MV3 扩展 -> dist/
 
 详细可行性研究与真实浏览器验收证据请参见 [docs/M0_REPORT.md](./docs/M0_REPORT.md) 与 [docs/ACCEPTANCE_REPORT.md](./docs/ACCEPTANCE_REPORT.md)。
 
-## 已知限制与兼容性说明
+## 已知限制与分发合规说明
 
-- 依赖 YouTube Music Web 端内部队列状态（`ytmusic-app.queue.store`）及同源 `/youtubei/v1/next`、`/youtubei/v1/music/get_queue` 接口。若未来网页端内部结构调整，扩展会自动降级，不影响正常播放。
+- **仅限本地开发者模式自用（v0.1.x）：** 当前实现依赖 YouTube Music Web 端内部队列状态（`ytmusic-app.queue.store`）以及未公开的同源 Innertube 接口（`/youtubei/v1/next`、`/youtubei/v1/music/get_queue`、`/youtubei/v1/browse`）。鉴于 YouTube 开发者政策对未经许可使用未文档化接口存在明确限制，**v0.1.x 现阶段定位为本地 Chrome 开发者模式体验与个人工具，尚未满足 Chrome Web Store 公开上架合规条件**（将在 v1.0.0 阶段单独评估合规与发布方案）。
+- 若未来网页端内部结构调整，扩展会自动降级，不影响正常播放。
 - 已同时兼容 `ytmusic-player-bar` 与新版 `ytmusic-miniplayer` 两种底栏形态，但后续新的 A/B 实验可能需要同步更新锚点选择器。
 - 对于「喜欢的音乐（`LM`）」或私有歌单，当歌单电台（`RDAMPL`）不可用时，会自动降级使用队列代表曲目的单曲电台（`RDAMVM`）获取推荐。
 

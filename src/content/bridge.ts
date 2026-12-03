@@ -1,8 +1,8 @@
 import {
-  STORAGE_KEY,
+  HISTORY_STORAGE_KEY,
+  PREFS_STORAGE_KEY,
   SettingsStore,
   createChromeStorageBackend,
-  normalizeSettings,
 } from '../core/storage';
 import {
   BRIDGE_CHANNEL,
@@ -68,15 +68,8 @@ window.addEventListener('message', (event: MessageEvent) => {
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== 'local') return;
-  const change = changes[STORAGE_KEY];
-  if (!change) return;
-  const normalized = normalizeSettings(change.newValue);
-  postToPage({
-    channel: BRIDGE_CHANNEL,
-    source: 'content',
-    type: 'SETTINGS_SYNC',
-    settings: normalized,
-  });
+  if (!changes[PREFS_STORAGE_KEY] && !changes[HISTORY_STORAGE_KEY]) return;
+  void syncSettingsToPage();
 });
 
 chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
@@ -88,7 +81,6 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
       source: 'content',
       type: 'REQUEST_STATUS',
     });
-    // Return latest cached status immediately (and allow a brief tick if null)
     if (latestStatus) {
       sendResponse({ ok: true, status: latestStatus });
       return false;

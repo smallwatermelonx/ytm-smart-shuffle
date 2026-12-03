@@ -19,7 +19,10 @@ import {
   type RuntimeStatus,
   type SmartShuffleSettings,
 } from '../core/types';
-import { createInnertubeTransport } from './innertube';
+import {
+  createInnertubeTransport,
+  fetchPlaylistVideoIds,
+} from './innertube';
 import { YtmQueueAdapter } from './queue-adapter';
 import { PlayerUiInjector } from './ui-injector';
 
@@ -36,12 +39,19 @@ export class SmartShuffleController {
 
   private settings: SmartShuffleSettings = { ...DEFAULT_SETTINGS };
   private knownPlaylistIds = new Set<string>();
+  private hydratedPlaylists = new Set<string>();
   private sessionInsertedIds = new Set<string>();
   private activePlaylistId: string | null = null;
   private lastOriginalSignature: string | null = null;
   private health: EngineHealth = 'idle';
   private lastError: string | null = null;
 
+  /**
+   * Monotonic epoch incremented on disable, interval change, playlist switch,
+   * or queue regeneration. Any in-flight async recommendation fetch or queue
+   * insertion checks this epoch before mutating the queue to prevent races.
+   */
+  private reconcileEpoch = 0;
   private isReconciling = false;
   private pendingReconcile = false;
   private debounceTimer: number | null = null;
@@ -102,10 +112,13 @@ export class SmartShuffleController {
       this.syncUi();
 
       if (wasEnabled && !this.settings.enabled) {
+        this.reconcileEpoch++;
         this.cleanupUnplayedRecommendations();
       } else if (!wasEnabled && this.settings.enabled) {
+        this.reconcileEpoch++;
         this.activateSmartShuffle();
       } else if (this.settings.enabled && intervalChanged) {
+        this.reconcileEpoch++;
         this.cleanupUnplayedRecommendations();
         this.scheduleReconcile(150);
       } else {
@@ -134,6 +147,8 @@ export class SmartShuffleController {
   private handleUiToggle(): void {
     const nextEnabled = !this.settings.enabled;
     this.settings = { ...this.settings, enabled: nextEnabled };
+    this.reconcileEpoch++;
+
     this.postToContent({
       channel: BRIDGE_CHANNEL,
       source: 'page',
@@ -150,7 +165,7 @@ export class SmartShuffleController {
   }
 
   private activateSmartShuffle(): void {
-    const snapshot = this.queueAdapter.getSnapshot(this.sessionInsertedIds);
+    const snapshot = this.queueAdapter.getSnapshot();
     // If queue is loaded and not yet shuffled, trigger native shuffle first
     if (
       snapshot.items.length > 1 &&
@@ -165,7 +180,7 @@ export class SmartShuffleController {
   }
 
   private cleanupUnplayedRecommendations(): void {
-    const snapshot = this.queueAdapter.getSnapshot(this.sessionInsertedIds);
+    const snapshot = this.queueAdapter.getSnapshot();
     const removableIndices = computeRemovableInsertedIndices(snapshot);
     for (const idx of removableIndices) {
       this.queueAdapter.removeTrack(idx);
@@ -174,6 +189,24 @@ export class SmartShuffleController {
     this.lastError = null;
     this.syncUi();
     this.publishStatus();
+  }
+
+  private hydratePlaylistInBackground(playlistId: string | null): void {
+    if (
+      !playlistId ||
+      playlistId === 'LM' ||
+      playlistId.startsWith('RDAM') ||
+      this.hydratedPlaylists.has(playlistId)
+    ) {
+      return;
+    }
+    this.hydratedPlaylists.add(playlistId);
+    void fetchPlaylistVideoIds(playlistId, 4).then((ids) => {
+      if (this.activePlaylistId !== playlistId) return;
+      for (const id of ids) {
+        this.knownPlaylistIds.add(id);
+      }
+    });
   }
 
   private scheduleReconcile(delayMs: number = RECONCILE_DEBOUNCE_MS): void {
@@ -194,16 +227,18 @@ export class SmartShuffleController {
 
     this.isReconciling = true;
     try {
-      const snapshot = this.queueAdapter.getSnapshot(this.sessionInsertedIds);
+      const snapshot = this.queueAdapter.getSnapshot();
 
       // Detect playlist switch or native queue regeneration
       const signature = computeOriginalQueueSignature(snapshot);
       if (snapshot.playlistId !== this.activePlaylistId) {
+        this.reconcileEpoch++;
         this.activePlaylistId = snapshot.playlistId;
         this.knownPlaylistIds = extractOriginalVideoIds(snapshot);
         this.sessionInsertedIds.clear();
         this.recommendationProvider.reset(this.activePlaylistId);
         this.lastOriginalSignature = signature;
+        this.hydratePlaylistInBackground(this.activePlaylistId);
       } else {
         for (const id of extractOriginalVideoIds(snapshot)) {
           this.knownPlaylistIds.add(id);
@@ -212,6 +247,7 @@ export class SmartShuffleController {
           this.lastOriginalSignature &&
           this.lastOriginalSignature !== signature
         ) {
+          this.reconcileEpoch++;
           this.lastOriginalSignature = signature;
         }
       }
@@ -229,6 +265,16 @@ export class SmartShuffleController {
         this.publishStatus();
         return;
       }
+
+      const epoch = this.reconcileEpoch;
+      const targetPlaylistId = snapshot.playlistId;
+      const isStale = (): boolean => {
+        if (!this.settings.enabled || this.reconcileEpoch !== epoch) {
+          return true;
+        }
+        const live = this.queueAdapter.getSnapshot();
+        return live.isGenerating || live.playlistId !== targetPlaylistId;
+      };
 
       const slots = computeUpcomingInsertionSlots({
         snapshot,
@@ -261,6 +307,9 @@ export class SmartShuffleController {
         }
       );
 
+      // Abort cleanly if settings disabled, playlist switched, or queue regenerated during fetch
+      if (isStale()) return;
+
       if (candidates.length === 0) {
         const providerErr = this.recommendationProvider.getLastError();
         this.lastError = providerErr;
@@ -276,11 +325,11 @@ export class SmartShuffleController {
       const newlyInsertedIds: string[] = [];
 
       for (const step of plan) {
-        // Re-check enabled state before each async insertion
-        if (!this.settings.enabled) break;
+        if (isStale()) break;
         const ok = await this.queueAdapter.insertTrack(
           step.insertAtIndex,
-          step.candidate.videoId
+          step.candidate.videoId,
+          isStale
         );
         if (ok) {
           this.sessionInsertedIds.add(step.candidate.videoId);
@@ -296,6 +345,8 @@ export class SmartShuffleController {
           videoIds: newlyInsertedIds,
         });
       }
+
+      if (isStale()) return;
 
       this.lastError = null;
       this.health = 'active';
@@ -323,12 +374,11 @@ export class SmartShuffleController {
     this.ui.updateState({
       enabled: this.settings.enabled,
       language: this.settings.language,
-      insertedVideoIds: this.sessionInsertedIds,
     });
   }
 
   private publishStatus(): void {
-    const snapshot = this.queueAdapter.getSnapshot(this.sessionInsertedIds);
+    const snapshot = this.queueAdapter.getSnapshot();
     const insertedInQueueCount = snapshot.items.filter(
       (it) => it.isExtensionInserted && it.index > snapshot.currentIndex
     ).length;

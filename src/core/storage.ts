@@ -9,7 +9,14 @@ import {
   type SmartShuffleSettings,
 } from './types';
 
-export const STORAGE_KEY = 'ytm_smart_shuffle_settings_v1';
+export const LEGACY_STORAGE_KEY = 'ytm_smart_shuffle_settings_v1';
+export const PREFS_STORAGE_KEY = 'ytm_smart_shuffle_prefs_v1';
+export const HISTORY_STORAGE_KEY = 'ytm_smart_shuffle_history_v1';
+
+export type SmartShufflePrefs = Pick<
+  SmartShuffleSettings,
+  'enabled' | 'interval' | 'language'
+>;
 
 export function clampInterval(value: unknown): number {
   const num = typeof value === 'number' ? value : Number(value);
@@ -52,6 +59,22 @@ export function pruneRecentHistory(
     .slice(0, maxEntries);
 }
 
+export function normalizePrefs(raw: unknown): SmartShufflePrefs {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      enabled: DEFAULT_SETTINGS.enabled,
+      interval: DEFAULT_SETTINGS.interval,
+      language: DEFAULT_SETTINGS.language,
+    };
+  }
+  const obj = raw as Partial<SmartShufflePrefs>;
+  return {
+    enabled: Boolean(obj.enabled),
+    interval: clampInterval(obj.interval),
+    language: normalizeLanguage(obj.language),
+  };
+}
+
 export function normalizeSettings(
   raw: unknown,
   now: number = Date.now()
@@ -61,9 +84,7 @@ export function normalizeSettings(
   }
   const obj = raw as Partial<SmartShuffleSettings>;
   return {
-    enabled: Boolean(obj.enabled),
-    interval: clampInterval(obj.interval),
-    language: normalizeLanguage(obj.language),
+    ...normalizePrefs(obj),
     recentRecommendations: pruneRecentHistory(obj.recentRecommendations, now),
   };
 }
@@ -96,47 +117,118 @@ export function createChromeStorageBackend(): StorageBackend {
   };
 }
 
+/**
+ * Persists user preferences and recommendation history under separate keys
+ * with an in-process write queue so concurrent updates never clobber each other.
+ */
 export class SettingsStore {
+  private writeChain: Promise<unknown> = Promise.resolve();
+
   constructor(private readonly backend: StorageBackend) {}
 
-  async load(now: number = Date.now()): Promise<SmartShuffleSettings> {
-    const raw = await this.backend.get(STORAGE_KEY);
-    return normalizeSettings(raw, now);
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.writeChain.then(task, task);
+    this.writeChain = next.catch(() => undefined);
+    return next;
   }
 
-  async save(settings: SmartShuffleSettings, now: number = Date.now()): Promise<SmartShuffleSettings> {
-    const normalized = normalizeSettings(settings, now);
-    await this.backend.set(STORAGE_KEY, normalized);
-    return normalized;
+  private async loadRaw(now: number): Promise<SmartShuffleSettings> {
+    const [rawPrefs, rawHistory] = await Promise.all([
+      this.backend.get(PREFS_STORAGE_KEY),
+      this.backend.get(HISTORY_STORAGE_KEY),
+    ]);
+
+    // Backward-compatible fallback to v0.1.0 single-key storage for whichever key is not yet migrated
+    let legacyObj: Partial<SmartShuffleSettings> | null = null;
+    if (rawPrefs === undefined || rawHistory === undefined) {
+      const legacy = await this.backend.get(LEGACY_STORAGE_KEY);
+      if (legacy && typeof legacy === 'object') {
+        legacyObj = legacy as Partial<SmartShuffleSettings>;
+      }
+    }
+
+    return {
+      ...normalizePrefs(rawPrefs !== undefined ? rawPrefs : legacyObj),
+      recentRecommendations: pruneRecentHistory(
+        rawHistory !== undefined ? rawHistory : legacyObj?.recentRecommendations,
+        now
+      ),
+    };
+  }
+
+  async load(now: number = Date.now()): Promise<SmartShuffleSettings> {
+    return this.enqueue(() => this.loadRaw(now));
+  }
+
+  async save(
+    settings: SmartShuffleSettings,
+    now: number = Date.now()
+  ): Promise<SmartShuffleSettings> {
+    return this.enqueue(async () => {
+      const normalized = normalizeSettings(settings, now);
+      const prefs: SmartShufflePrefs = {
+        enabled: normalized.enabled,
+        interval: normalized.interval,
+        language: normalized.language,
+      };
+      await Promise.all([
+        this.backend.set(PREFS_STORAGE_KEY, prefs),
+        this.backend.set(HISTORY_STORAGE_KEY, normalized.recentRecommendations),
+      ]);
+      return normalized;
+    });
   }
 
   async patch(
-    partial: Partial<SmartShuffleSettings>,
+    partial: Partial<SmartShufflePrefs>,
     now: number = Date.now()
   ): Promise<SmartShuffleSettings> {
-    const current = await this.load(now);
-    const merged: SmartShuffleSettings = {
-      ...current,
-      ...partial,
-    };
-    return this.save(merged, now);
+    return this.enqueue(async () => {
+      const current = await this.loadRaw(now);
+      const nextPrefs = normalizePrefs({
+        enabled: partial.enabled ?? current.enabled,
+        interval: partial.interval ?? current.interval,
+        language: partial.language ?? current.language,
+      });
+      await this.backend.set(PREFS_STORAGE_KEY, nextPrefs);
+      return {
+        ...nextPrefs,
+        recentRecommendations: current.recentRecommendations,
+      };
+    });
   }
 
   async recordRecommendations(
     videoIds: string[],
     now: number = Date.now()
   ): Promise<SmartShuffleSettings> {
-    const current = await this.load(now);
-    const recentRecommendations = appendRecentHistory(
-      current.recentRecommendations,
-      videoIds,
-      now
-    );
-    return this.save({ ...current, recentRecommendations }, now);
+    return this.enqueue(async () => {
+      const current = await this.loadRaw(now);
+      const recentRecommendations = appendRecentHistory(
+        current.recentRecommendations,
+        videoIds,
+        now
+      );
+      await this.backend.set(HISTORY_STORAGE_KEY, recentRecommendations);
+      return {
+        enabled: current.enabled,
+        interval: current.interval,
+        language: current.language,
+        recentRecommendations,
+      };
+    });
   }
 
   async clearHistory(now: number = Date.now()): Promise<SmartShuffleSettings> {
-    const current = await this.load(now);
-    return this.save({ ...current, recentRecommendations: [] }, now);
+    return this.enqueue(async () => {
+      const current = await this.loadRaw(now);
+      await this.backend.set(HISTORY_STORAGE_KEY, []);
+      return {
+        enabled: current.enabled,
+        interval: current.interval,
+        language: current.language,
+        recentRecommendations: [],
+      };
+    });
   }
 }

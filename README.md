@@ -74,9 +74,10 @@ npm run build       # Production MV3 bundle -> dist/
 
 See [docs/M0_REPORT.md](./docs/M0_REPORT.md) and [docs/ACCEPTANCE_REPORT.md](./docs/ACCEPTANCE_REPORT.md) for real-browser verification evidence and known compatibility notes.
 
-## Known Limitations
+## Known Limitations & Distribution Policy Notice
 
-- Relies on YouTube Music Web client internals (`ytmusic-app.queue.store` and same-origin `/youtubei/v1/next` + `/youtubei/v1/music/get_queue`). If YouTube Music changes internal structures, the extension degrades gracefully to native playback.
+- **Local / Developer-Mode Personal Utility (v0.1.x):** The current implementation interacts with YouTube Music Web client internals (`ytmusic-app.queue.store`) and same-origin undocumented Innertube endpoints (`/youtubei/v1/next`, `/youtubei/v1/music/get_queue`, `/youtubei/v1/browse`). Because YouTube's Developer Policies restrict unauthorized reliance on undocumented APIs, **v0.1.x is intended strictly for local Chrome Developer Mode testing and personal use** — not yet cleared for Chrome Web Store public distribution.
+- If YouTube Music changes internal structures, the extension degrades gracefully to native playback.
 - Supports both `ytmusic-player-bar` and `ytmusic-miniplayer` layouts; future A/B UI experiments may require selector updates.
 - For Liked Songs (`LM`) or private playlists where Playlist Radio (`RDAMPL`) is unavailable, recommendations automatically fall back to Seed-Track Radio (`RDAMVM`).
 

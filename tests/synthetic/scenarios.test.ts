@@ -67,7 +67,7 @@ class SyntheticQueueHarness {
   }
 
   snapshot() {
-    return parseQueueSnapshot(this.state, this.sessionInserted);
+    return parseQueueSnapshot(this.state);
   }
 
   async reconcile(
