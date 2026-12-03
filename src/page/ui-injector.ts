@@ -3,10 +3,13 @@ import {
   INSERTED_MARKER_KEY,
   type RawPlaylistPanelVideoRenderer,
 } from '../core/playlist-adapter';
-import type { LanguageSetting } from '../core/types';
+import type { LanguageSetting, PlaybackMode } from '../core/types';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const BTN_ATTR = 'data-ytm-smart-shuffle-btn';
+const BOUND_ATTR = 'data-ytm-smart-shuffle-bound';
+const MODE_ATTR = 'data-ytm-ss-mode';
+const OVERLAY_ATTR = 'data-ytm-smart-shuffle-overlay';
+const DOT_ATTR = 'data-ytm-smart-shuffle-dot';
 const BADGE_ATTR = 'data-ytm-smart-shuffle-badge';
 const ITEM_MARK_ATTR = 'data-ytm-smart-shuffle-rec';
 
@@ -22,8 +25,8 @@ function createSparkleShuffleSvg(): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('class', 'ytm-ss-icon');
   svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('width', '20');
-  svg.setAttribute('height', '20');
+  svg.setAttribute('width', '22');
+  svg.setAttribute('height', '22');
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('focusable', 'false');
 
@@ -66,16 +69,30 @@ function createMiniSparkleSvg(): SVGSVGElement {
   return svg;
 }
 
+/**
+ * Integrates Smart Shuffle directly into YouTube Music's native Shuffle button
+ * as a Spotify-style 3-state cycle:
+ *   sequential (Off) -> shuffle (Native Shuffle) -> smart-shuffle (Smart Shuffle) -> sequential
+ * without adding any extra button to the player bar.
+ */
 export class PlayerUiInjector {
-  private enabled = false;
+  private mode: PlaybackMode = 'sequential';
   private language: LanguageSetting = 'auto';
   private observer: MutationObserver | null = null;
+  private badgeSyncTimer: number | null = null;
   private rafScheduled = false;
+  private boundHosts = new Set<HTMLElement>();
 
-  constructor(private readonly onToggleClick: () => void) {}
+  constructor(
+    private readonly onNativeShuffleClick: (event: MouseEvent) => void
+  ) {}
+
+  private readonly captureClickHandler = (event: MouseEvent): void => {
+    this.onNativeShuffleClick(event);
+  };
 
   start(): void {
-    this.ensureButtonInjected();
+    this.ensureNativeButtonBound();
     this.refreshQueueBadges();
 
     if (this.observer) return;
@@ -84,7 +101,7 @@ export class PlayerUiInjector {
       this.rafScheduled = true;
       requestAnimationFrame(() => {
         this.rafScheduled = false;
-        this.ensureButtonInjected();
+        this.ensureNativeButtonBound();
         this.refreshQueueBadges();
       });
     });
@@ -93,12 +110,33 @@ export class PlayerUiInjector {
       childList: true,
       subtree: true,
     });
+
+    if (this.badgeSyncTimer === null) {
+      // Catch Polymer in-place .data recycling on playlist switches / queue scroll
+      this.badgeSyncTimer = window.setInterval(() => {
+        if (document.visibilityState !== 'visible') return;
+        this.ensureNativeButtonBound();
+        this.refreshQueueBadges();
+      }, 1200);
+    }
   }
 
   destroy(): void {
     this.observer?.disconnect();
     this.observer = null;
-    document.querySelectorAll(`[${BTN_ATTR}]`).forEach((el) => el.remove());
+    if (this.badgeSyncTimer !== null) {
+      window.clearInterval(this.badgeSyncTimer);
+      this.badgeSyncTimer = null;
+    }
+    for (const host of this.boundHosts) {
+      host.removeEventListener('click', this.captureClickHandler, true);
+      host.classList.remove('ytm-ss-native-host');
+      host.removeAttribute(BOUND_ATTR);
+      host.removeAttribute(MODE_ATTR);
+    }
+    this.boundHosts.clear();
+    document.querySelectorAll(`[${OVERLAY_ATTR}]`).forEach((el) => el.remove());
+    document.querySelectorAll(`[${DOT_ATTR}]`).forEach((el) => el.remove());
     document.querySelectorAll(`[${BADGE_ATTR}]`).forEach((el) => el.remove());
     document
       .querySelectorAll(`[${ITEM_MARK_ATTR}]`)
@@ -106,92 +144,123 @@ export class PlayerUiInjector {
   }
 
   updateState(params: {
-    enabled: boolean;
+    mode: PlaybackMode;
     language: LanguageSetting;
   }): void {
-    this.enabled = params.enabled;
+    this.mode = params.mode;
     this.language = params.language;
-    this.ensureButtonInjected();
-    this.syncButtonAppearance();
+    this.ensureNativeButtonBound();
+    this.syncBoundButtons();
     this.refreshQueueBadges();
   }
 
-  private findShuffleAnchor(): HTMLElement | null {
-    // Support BOTH classic ytmusic-player-bar and new ytmusic-miniplayer layouts (verified in M0)
-    const hosts = [
+  private findNativeShuffleButtons(): HTMLElement[] {
+    const results: HTMLElement[] = [];
+    const seen = new Set<HTMLElement>();
+
+    // Support BOTH classic ytmusic-player-bar and new ytmusic-miniplayer layouts
+    const containers = [
       document.querySelector('ytmusic-player-bar'),
       document.querySelector('ytmusic-miniplayer'),
     ].filter((el): el is Element => el !== null);
 
-    for (const host of hosts) {
-      const explicit = host.querySelector(
-        'yt-icon-button.shuffle, tp-yt-paper-icon-button.shuffle, .shuffle'
-      ) as HTMLElement | null;
-      if (explicit) return explicit;
-
-      const buttons = Array.from(host.querySelectorAll('button'));
-      const shuffleBtn = buttons.find((btn) => {
-        const aria = (btn.getAttribute('aria-label') ?? '').toLowerCase();
-        return aria.includes('shuffle') || aria.includes('随机播放');
+    for (const container of containers) {
+      const explicit = container.querySelectorAll<HTMLElement>(
+        'yt-icon-button.shuffle, tp-yt-paper-icon-button.shuffle, yt-icon-button.expand-shuffle'
+      );
+      explicit.forEach((el) => {
+        if (!seen.has(el)) {
+          seen.add(el);
+          results.push(el);
+        }
       });
-      if (shuffleBtn) {
-        return (
-          (shuffleBtn.closest('yt-icon-button') as HTMLElement | null) ??
-          shuffleBtn
-        );
+
+      if (results.length === 0) {
+        const buttons = Array.from(container.querySelectorAll('button'));
+        for (const btn of buttons) {
+          const aria = (btn.getAttribute('aria-label') ?? '').toLowerCase();
+          if (aria.includes('shuffle') || aria.includes('随机播放')) {
+            const host =
+              (btn.closest('yt-icon-button') as HTMLElement | null) ?? btn;
+            if (!seen.has(host)) {
+              seen.add(host);
+              results.push(host);
+            }
+          }
+        }
       }
     }
-    return null;
+
+    return results;
   }
 
-  private ensureButtonInjected(): void {
-    const anchor = this.findShuffleAnchor();
-    if (!anchor || !anchor.parentElement) return;
-
-    const existing = anchor.parentElement.querySelector(
-      `[${BTN_ATTR}="true"]`
-    ) as HTMLButtonElement | null;
-    if (existing) {
-      this.syncSingleButton(existing);
-      return;
+  private ensureNativeButtonBound(): void {
+    // Prune detached hosts
+    for (const host of Array.from(this.boundHosts)) {
+      if (!host.isConnected) {
+        host.removeEventListener('click', this.captureClickHandler, true);
+        this.boundHosts.delete(host);
+      }
     }
 
-    // Remove stale duplicate buttons elsewhere before inserting
-    document
-      .querySelectorAll(`[${BTN_ATTR}="true"]`)
-      .forEach((el) => el.remove());
+    const targets = this.findNativeShuffleButtons();
+    for (const host of targets) {
+      if (!this.boundHosts.has(host)) {
+        host.classList.add('ytm-ss-native-host');
+        host.setAttribute(BOUND_ATTR, 'true');
+        host.addEventListener('click', this.captureClickHandler, true);
+        this.boundHosts.add(host);
+      }
 
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.setAttribute(BTN_ATTR, 'true');
-    btn.className = 'ytm-ss-toggle-btn';
-    btn.appendChild(createSparkleShuffleSvg());
-    btn.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.onToggleClick();
-    });
+      if (!host.querySelector(`[${OVERLAY_ATTR}="true"]`)) {
+        const overlay = document.createElement('span');
+        overlay.setAttribute(OVERLAY_ATTR, 'true');
+        overlay.className = 'ytm-ss-overlay-icon';
+        overlay.appendChild(createSparkleShuffleSvg());
+        host.appendChild(overlay);
+      }
 
-    anchor.insertAdjacentElement('afterend', btn);
-    this.syncSingleButton(btn);
+      if (!host.querySelector(`[${DOT_ATTR}="true"]`)) {
+        const dot = document.createElement('span');
+        dot.setAttribute(DOT_ATTR, 'true');
+        dot.className = 'ytm-ss-mode-dot';
+        dot.setAttribute('aria-hidden', 'true');
+        host.appendChild(dot);
+      }
+
+      this.syncSingleHost(host);
+    }
   }
 
-  private syncButtonAppearance(): void {
-    const buttons = document.querySelectorAll<HTMLButtonElement>(
-      `[${BTN_ATTR}="true"]`
-    );
-    buttons.forEach((btn) => this.syncSingleButton(btn));
+  private syncBoundButtons(): void {
+    for (const host of this.boundHosts) {
+      this.syncSingleHost(host);
+    }
   }
 
-  private syncSingleButton(btn: HTMLButtonElement): void {
+  private syncSingleHost(host: HTMLElement): void {
     const msg = getMessages(this.language);
-    btn.setAttribute('aria-pressed', String(this.enabled));
-    const tooltip = this.enabled
-      ? msg.buttonTooltipDisable
-      : msg.buttonTooltipEnable;
-    btn.setAttribute('aria-label', tooltip);
-    btn.title = tooltip;
-    btn.classList.toggle('ytm-ss-active', this.enabled);
+    host.setAttribute(MODE_ATTR, this.mode);
+
+    const tooltip =
+      this.mode === 'smart-shuffle'
+        ? msg.tooltipCycleToOff
+        : this.mode === 'shuffle'
+          ? msg.tooltipCycleToSmartShuffle
+          : msg.tooltipCycleToShuffle;
+
+    host.title = tooltip;
+    const innerBtn =
+      host.tagName === 'BUTTON'
+        ? host
+        : (host.querySelector('button') as HTMLElement | null);
+    if (innerBtn) {
+      innerBtn.setAttribute('title', tooltip);
+      innerBtn.setAttribute(
+        'aria-pressed',
+        this.mode === 'sequential' ? 'false' : 'true'
+      );
+    }
   }
 
   refreshQueueBadges(): void {

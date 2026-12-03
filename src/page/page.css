@@ -1,80 +1,94 @@
-/* YTM Smart Shuffle — Injected Player & Queue UI (Dark + Light Theme Adaptive) */
+/* YTM Smart Shuffle — Spotify-style 3-State Native Shuffle + Queue Badges */
 
 :root {
   --ytm-ss-accent: #0f9d73;
   --ytm-ss-accent-bg: rgba(15, 157, 115, 0.14);
   --ytm-ss-accent-border: rgba(15, 157, 115, 0.35);
-  --ytm-ss-btn-color: rgba(15, 15, 15, 0.72);
-  --ytm-ss-btn-hover-bg: rgba(0, 0, 0, 0.08);
+  --ytm-ss-shuffle-dot: rgba(15, 15, 15, 0.85);
 }
 
 html[dark],
 ytmusic-app[is-dark-theme],
 body[dark] {
   --ytm-ss-accent: #2ee6a6;
-  --ytm-ss-accent-bg: rgba(46, 230, 166, 0.14);
-  --ytm-ss-accent-border: rgba(46, 230, 166, 0.36);
-  --ytm-ss-btn-color: rgba(255, 255, 255, 0.78);
-  --ytm-ss-btn-hover-bg: rgba(255, 255, 255, 0.12);
+  --ytm-ss-accent-bg: rgba(46, 230, 166, 0.16);
+  --ytm-ss-accent-border: rgba(46, 230, 166, 0.38);
+  --ytm-ss-shuffle-dot: rgba(255, 255, 255, 0.9);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
     --ytm-ss-accent: #2ee6a6;
-    --ytm-ss-accent-bg: rgba(46, 230, 166, 0.14);
-    --ytm-ss-accent-border: rgba(46, 230, 166, 0.36);
-    --ytm-ss-btn-color: rgba(255, 255, 255, 0.78);
-    --ytm-ss-btn-hover-bg: rgba(255, 255, 255, 0.12);
+    --ytm-ss-accent-bg: rgba(46, 230, 166, 0.16);
+    --ytm-ss-accent-border: rgba(46, 230, 166, 0.38);
+    --ytm-ss-shuffle-dot: rgba(255, 255, 255, 0.9);
   }
 }
 
-.ytm-ss-toggle-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  margin: 0 2px;
-  padding: 0;
-  border: none;
+/* Native shuffle button host — zero extra button added to player bar */
+.ytm-ss-native-host {
+  position: relative !important;
   border-radius: 50%;
-  background: transparent;
-  color: var(--ytm-ss-btn-color);
-  cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, transform 120ms ease;
-  vertical-align: middle;
-  flex-shrink: 0;
+  transition: background-color 150ms ease;
 }
 
-.ytm-ss-toggle-btn:hover {
-  background-color: var(--ytm-ss-btn-hover-bg);
-}
-
-.ytm-ss-toggle-btn:active {
-  transform: scale(0.94);
-}
-
-.ytm-ss-toggle-btn:focus-visible {
-  outline: 2px solid var(--ytm-ss-accent);
-  outline-offset: 2px;
-}
-
-.ytm-ss-toggle-btn.ytm-ss-active {
-  color: var(--ytm-ss-accent);
+.ytm-ss-native-host[data-ytm-ss-mode='smart-shuffle'] {
   background-color: var(--ytm-ss-accent-bg);
 }
 
-.ytm-ss-toggle-btn .ytm-ss-sparkle {
-  opacity: 0.75;
-  transition: opacity 150ms ease, transform 150ms ease;
-  transform-origin: 19.5px 4px;
+/* Smoothly hide YTM's original icon only while in Smart Shuffle mode */
+.ytm-ss-native-host[data-ytm-ss-mode='smart-shuffle'] yt-icon,
+.ytm-ss-native-host[data-ytm-ss-mode='smart-shuffle'] button > svg,
+.ytm-ss-native-host[data-ytm-ss-mode='smart-shuffle'] .yt-icon-shape {
+  opacity: 0 !important;
+  transition: opacity 140ms ease;
 }
 
-.ytm-ss-toggle-btn.ytm-ss-active .ytm-ss-sparkle {
+.ytm-ss-overlay-icon {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  color: var(--ytm-ss-accent);
+  opacity: 0;
+  transform: scale(0.86);
+  transition: opacity 140ms ease, transform 160ms ease;
+}
+
+.ytm-ss-native-host[data-ytm-ss-mode='smart-shuffle'] .ytm-ss-overlay-icon {
   opacity: 1;
-  transform: scale(1.12);
+  transform: scale(1);
 }
 
+/* Spotify-style subtle indicator dot under the shuffle icon */
+.ytm-ss-mode-dot {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  transform: translateX(-50%) scale(0);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 140ms ease, transform 140ms ease, background-color 140ms ease;
+}
+
+.ytm-ss-native-host[data-ytm-ss-mode='shuffle'] .ytm-ss-mode-dot {
+  opacity: 1;
+  transform: translateX(-50%) scale(1);
+  background-color: var(--ytm-ss-shuffle-dot);
+}
+
+.ytm-ss-native-host[data-ytm-ss-mode='smart-shuffle'] .ytm-ss-mode-dot {
+  opacity: 1;
+  transform: translateX(-50%) scale(1);
+  background-color: var(--ytm-ss-accent);
+}
+
+/* Up Next recommended track badge */
 .ytm-ss-rec-badge {
   display: inline-flex;
   align-items: center;
