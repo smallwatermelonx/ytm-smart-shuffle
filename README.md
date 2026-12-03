@@ -4,7 +4,7 @@
 
 **Spotify-style Smart Shuffle for YouTube Music** — discover new songs while shuffling your playlists, without modifying your original playlists or likes.
 
-> **Project Status:** Active Phase 1 development. Features marked as *Planned* below are not yet available until their corresponding milestone is completed and verified.
+> **Project Status:** Phase 1 (`v0.1.0`) implemented and verified via unit tests, synthetic scenario tests, and real-browser acceptance on `https://music.youtube.com`. Ready for owner review before any Chrome Web Store release.
 
 ## What It Does
 
@@ -18,22 +18,67 @@ Smart Shuffle queue:      A → D → B → R1 → F → C → E → R2
 ```
 
 - **Non-destructive:** Only modifies the temporary playback queue. Never edits your playlists, library, or likes.
-- **Privacy-first:** No backend servers, no account credential extraction, no telemetry. All settings and recent recommendation history stay in local Chrome storage.
-- **Lightweight & Open Source:** Built from scratch in TypeScript as a Chrome Manifest V3 extension under the MIT License.
+- **Native YouTube Music recommendations:** Reuses YouTube Music's own Playlist Radio (`RDAMPL`) with automatic fallback to Seed-Track Radio (`RDAMVM`) — no external servers or custom ML backend.
+- **Privacy-first:** Scoped strictly to `https://music.youtube.com/*` and `chrome.storage.local`. Zero credential extraction, zero telemetry, zero external uploads.
+- **Lightweight & Open Source:** Pure TypeScript Chrome Manifest V3 extension (~45 KB built bundle), MIT licensed.
 
 ## Phase 1 Features
 
 | Feature | Status |
 | --- | --- |
-| Native sequential playback | Planned (M2) |
-| Native shuffle playback | Planned (M2) |
-| Smart Shuffle mode | Planned (M1–M2) |
-| Configurable recommendation interval (default: 3:1) | Planned (M1–M2) |
-| Distinct visual badge for recommended tracks | Planned (M2) |
-| Recommendation deduplication & playlist filtering | Planned (M1) |
-| Clean restore when disabling Smart Shuffle | Planned (M1–M2) |
-| Local settings persistence (`chrome.storage.local`) | Planned (M1) |
-| English & Simplified Chinese UI | Planned (M2) |
+| Native sequential playback | Implemented |
+| Native shuffle playback | Implemented |
+| Smart Shuffle mode | Implemented & Verified |
+| Configurable recommendation interval (1–10, default `3:1`) | Implemented & Verified |
+| Distinct visual badge (`✦ Smart` / `✦ 推荐`) for recommended tracks | Implemented & Verified |
+| Recommendation deduplication, playlist filtering & 7-day history | Implemented & Verified |
+| Clean restore when disabling Smart Shuffle (unplayed recs only) | Implemented & Verified |
+| Local settings persistence (`chrome.storage.local`) | Implemented & Verified |
+| English & Simplified Chinese UI + Dark/Light theme | Implemented & Verified |
+
+## Installation (Chrome Developer Mode)
+
+### Prerequisites
+- Node.js 20+ and npm
+- Google Chrome (or Chromium-based browser)
+
+### Build from Source
+```bash
+git clone https://github.com/smallwatermelonx/ytm-smart-shuffle.git
+cd ytm-smart-shuffle
+npm install
+npm run build
+```
+
+This generates the ready-to-load unpacked extension in `dist/`.
+
+### Load into Chrome
+1. Open `chrome://extensions/` in Chrome.
+2. Enable **Developer mode** (top-right toggle).
+3. Click **Load unpacked** and select the `dist/` directory.
+4. Open [https://music.youtube.com](https://music.youtube.com) and start playing any playlist.
+
+## Usage
+
+- **In-Player Toggle:** Click the Smart Shuffle icon (shuffle arrows with a sparkle) next to the native Shuffle button in the YouTube Music player bar to turn Smart Shuffle on or off.
+- **Recommended Track Identification:** Extension-inserted tracks in the *Up Next* queue are highlighted with a subtle accent border and a `✦ Smart` / `✦ 推荐` pill badge.
+- **Settings Popup:** Click the YTM Smart Shuffle toolbar icon to adjust recommendation frequency (`1:1` to `10:1`, default `3:1`), switch language (`Auto` / `English` / `简体中文`), inspect live session status, or clear local recommendation history.
+
+## Verification & Testing
+
+```bash
+npm run typecheck   # Strict TypeScript check
+npm test            # Unit tests (19) + synthetic scenario tests (4)
+npm run build       # Production MV3 bundle -> dist/
+```
+
+See [docs/M0_REPORT.md](./docs/M0_REPORT.md) and [docs/ACCEPTANCE_REPORT.md](./docs/ACCEPTANCE_REPORT.md) for real-browser verification evidence and known compatibility notes.
+
+## Known Limitations
+
+- Relies on YouTube Music Web client internals (`ytmusic-app.queue.store` and same-origin `/youtubei/v1/next` + `/youtubei/v1/music/get_queue`). If YouTube Music changes internal structures, the extension degrades gracefully to native playback.
+- Supports both `ytmusic-player-bar` and `ytmusic-miniplayer` layouts; future A/B UI experiments may require selector updates.
+- For Liked Songs (`LM`) or private playlists where Playlist Radio (`RDAMPL`) is unavailable, recommendations automatically fall back to Seed-Track Radio (`RDAMVM`).
 
 ## Out of Scope for Phase 1
 
@@ -45,13 +90,11 @@ Smart Shuffle queue:      A → D → B → R1 → F → C → E → R2
 
 ## Documentation
 
+- [M0 Feasibility Verification Report](./docs/M0_REPORT.md)
 - [Architecture Design](./docs/ARCHITECTURE.md)
 - [Development Roadmap](./docs/ROADMAP.md)
+- [M3 Acceptance Report](./docs/ACCEPTANCE_REPORT.md)
 - [Agent & Contributor Guidelines](./AGENTS.md)
-
-## Development & Installation
-
-Build and Chrome Developer Mode installation instructions will be added once the M2 extension build is ready.
 
 ## License
 
