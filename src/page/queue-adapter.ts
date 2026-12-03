@@ -55,7 +55,7 @@ export class YtmQueueAdapter {
     return this.getStore() !== null;
   }
 
-  getSnapshot(trackedInsertedVideoIds: ReadonlySet<string>): QueueSnapshot {
+  getSnapshot(): QueueSnapshot {
     const store = this.getStore();
     if (!store) {
       return {
@@ -67,7 +67,7 @@ export class YtmQueueAdapter {
       };
     }
     const rawQueue = store.getState()?.queue;
-    return parseQueueSnapshot(rawQueue, trackedInsertedVideoIds);
+    return parseQueueSnapshot(rawQueue);
   }
 
   subscribe(listener: () => void): boolean {
@@ -94,12 +94,17 @@ export class YtmQueueAdapter {
     return false;
   }
 
-  async insertTrack(index: number, videoId: string): Promise<boolean> {
+  async insertTrack(
+    index: number,
+    videoId: string,
+    shouldAbort?: () => boolean
+  ): Promise<boolean> {
+    if (shouldAbort?.()) return false;
     const store = this.getStore();
     if (!store) return false;
 
     const rawItem: RawQueueItem | null = await fetchQueueItemPayload(videoId);
-    if (!rawItem) return false;
+    if (!rawItem || shouldAbort?.()) return false;
 
     const renderer = unwrapQueueRenderer(rawItem);
     if (!renderer) return false;
@@ -107,13 +112,16 @@ export class YtmQueueAdapter {
     renderer.selected = false;
     renderer[INSERTED_MARKER_KEY] = true;
 
-    const rawQueue = store.getState()?.queue;
+    const liveStore = this.getStore();
+    if (!liveStore || shouldAbort?.()) return false;
+
+    const rawQueue = liveStore.getState()?.queue;
     const safeIndex = Math.max(
       0,
       Math.min(index, rawQueue?.items?.length ?? 0)
     );
 
-    store.dispatch({
+    liveStore.dispatch({
       type: 'ADD_ITEMS',
       payload: {
         nextQueueItemId: rawQueue?.nextQueueItemId,

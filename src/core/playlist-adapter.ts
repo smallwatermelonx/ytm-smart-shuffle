@@ -60,9 +60,14 @@ export function readRunsText(field: RawRunsText | undefined): string {
   return field.runs.map((r) => r.text ?? '').join('').trim();
 }
 
+/**
+ * Parses YouTube Music's Redux queue state into a normalized snapshot.
+ * Extension ownership is determined strictly by the per-instance renderer
+ * marker (`INSERTED_MARKER_KEY`) — never by `videoId` — so manually added
+ * duplicate tracks are never misidentified or removed on disable.
+ */
 export function parseQueueSnapshot(
-  rawQueue: RawYtmQueueState | null | undefined,
-  trackedInsertedVideoIds: ReadonlySet<string> = new Set()
+  rawQueue: RawYtmQueueState | null | undefined
 ): QueueSnapshot {
   const rawItems = Array.isArray(rawQueue?.items) ? rawQueue.items : [];
   const items: QueueTrack[] = [];
@@ -76,7 +81,11 @@ export function parseQueueSnapshot(
 
     const itemPlaylistId =
       renderer.navigationEndpoint?.watchEndpoint?.playlistId;
-    if (!detectedPlaylistId && itemPlaylistId && !itemPlaylistId.startsWith('RDAM')) {
+    if (
+      !detectedPlaylistId &&
+      itemPlaylistId &&
+      !itemPlaylistId.startsWith('RDAM')
+    ) {
       detectedPlaylistId = itemPlaylistId;
     }
 
@@ -85,9 +94,7 @@ export function parseQueueSnapshot(
       selectedFromItems = items.length;
     }
 
-    const isMarked = Boolean(renderer[INSERTED_MARKER_KEY]);
-    const isExtensionInserted =
-      isMarked || trackedInsertedVideoIds.has(renderer.videoId);
+    const isExtensionInserted = Boolean(renderer[INSERTED_MARKER_KEY]);
 
     items.push({
       index: i,

@@ -69,7 +69,6 @@ function createMiniSparkleSvg(): SVGSVGElement {
 export class PlayerUiInjector {
   private enabled = false;
   private language: LanguageSetting = 'auto';
-  private insertedVideoIds = new Set<string>();
   private observer: MutationObserver | null = null;
   private rafScheduled = false;
 
@@ -109,11 +108,9 @@ export class PlayerUiInjector {
   updateState(params: {
     enabled: boolean;
     language: LanguageSetting;
-    insertedVideoIds: ReadonlySet<string>;
   }): void {
     this.enabled = params.enabled;
     this.language = params.language;
-    this.insertedVideoIds = new Set(params.insertedVideoIds);
     this.ensureButtonInjected();
     this.syncButtonAppearance();
     this.refreshQueueBadges();
@@ -204,12 +201,8 @@ export class PlayerUiInjector {
     );
 
     rows.forEach((row) => {
-      const data = row.data;
-      const videoId = data?.videoId ?? '';
-      const isRec =
-        Boolean(data?.[INSERTED_MARKER_KEY]) ||
-        (videoId.length > 0 && this.insertedVideoIds.has(videoId));
-
+      // Strictly per-instance marker: manually added duplicate tracks are never misbadged
+      const isRec = Boolean(row.data?.[INSERTED_MARKER_KEY]);
       const existingBadge = row.querySelector(`[${BADGE_ATTR}="true"]`);
 
       if (!isRec) {

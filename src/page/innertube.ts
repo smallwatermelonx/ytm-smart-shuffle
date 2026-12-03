@@ -189,3 +189,108 @@ export async function fetchQueueItemPayload(
   });
   return data.queueDatas?.[0]?.content ?? null;
 }
+
+/**
+ * Recursively collects videoIds and the first nextContinuationData token
+ * from a YouTube Music `/youtubei/v1/browse` playlist response.
+ */
+export function extractBrowsePlaylistPage(node: unknown): {
+  videoIds: string[];
+  continuationToken: string | null;
+} {
+  const videoIds = new Set<string>();
+  let continuationToken: string | null = null;
+
+  const stack: unknown[] = [node];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (!cur || typeof cur !== 'object') continue;
+    if (Array.isArray(cur)) {
+      for (let i = cur.length - 1; i >= 0; i--) {
+        stack.push(cur[i]);
+      }
+      continue;
+    }
+
+    const obj = cur as Record<string, unknown>;
+    const playlistItemData = obj['playlistItemData'] as
+      | { videoId?: unknown }
+      | undefined;
+    if (typeof playlistItemData?.videoId === 'string') {
+      videoIds.add(playlistItemData.videoId);
+    }
+
+    const watchEndpoint = obj['watchEndpoint'] as
+      | { videoId?: unknown }
+      | undefined;
+    if (typeof watchEndpoint?.videoId === 'string') {
+      videoIds.add(watchEndpoint.videoId);
+    }
+
+    if (!continuationToken) {
+      const nextCont = obj['nextContinuationData'] as
+        | { continuation?: unknown }
+        | undefined;
+      if (typeof nextCont?.continuation === 'string') {
+        continuationToken = nextCont.continuation;
+      }
+      const contCmd = obj['continuationCommand'] as
+        | { token?: unknown }
+        | undefined;
+      if (!continuationToken && typeof contCmd?.token === 'string') {
+        continuationToken = contCmd.token;
+      }
+    }
+
+    for (const val of Object.values(obj)) {
+      if (val && typeof val === 'object') {
+        stack.push(val);
+      }
+    }
+  }
+
+  return { videoIds: Array.from(videoIds), continuationToken };
+}
+
+/**
+ * Hydrates the full list of videoIds belonging to a playlist via same-origin
+ * `/youtubei/v1/browse` (bounded to `maxPages` continuations) so large
+ * playlists (>25 tracks) do not recommend unloaded tracks already in the playlist.
+ */
+export async function fetchPlaylistVideoIds(
+  playlistId: string,
+  maxPages: number = 4
+): Promise<string[]> {
+  if (
+    !playlistId ||
+    playlistId === 'LM' ||
+    playlistId.startsWith('RDAM')
+  ) {
+    return [];
+  }
+
+  const allIds = new Set<string>();
+  const browseId = playlistId.startsWith('VL')
+    ? playlistId
+    : `VL${playlistId}`;
+
+  let continuation: string | null = null;
+  for (let page = 0; page < maxPages; page++) {
+    try {
+      const body: Record<string, unknown> = continuation
+        ? { continuation }
+        : { browseId };
+      const data = await postInnertube<unknown>('browse', body);
+      const parsed = extractBrowsePlaylistPage(data);
+      for (const id of parsed.videoIds) {
+        allIds.add(id);
+      }
+      if (!parsed.continuationToken) break;
+      continuation = parsed.continuationToken;
+    } catch {
+      break;
+    }
+  }
+
+  return Array.from(allIds);
+}
