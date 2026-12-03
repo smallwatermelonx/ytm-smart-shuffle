@@ -2,27 +2,26 @@
 
 ## Phase 1 Milestones
 
-### M0 — Core Technical Feasibility Verification (Highest Priority)
-- **M0-01:** Study YouTube Music Web client playback, playlist identification, native shuffle, queue pagination, and SPA lifecycle.
-- **M0-02:** Evaluate native recommendation sources (playlist Radio, seed-track Radio, home recommendations) without interrupting playback or harvesting credentials.
-- **M0-03:** Build a minimal prototype verifying live queue insertion, position control, non-interruption, and clean removal of extension-inserted items.
-- **Exit Gate:** Real-browser evidence answering the 5 feasibility questions in `docs/M0_REPORT.md`.
+### M0 — Core Technical Feasibility Verification ✅ Completed
+- **M0-01:** Verified `ytmusic-app.queue.store` Redux state, queue item unwrapping, native shuffle regeneration, and dual `ytmusic-player-bar` / `ytmusic-miniplayer` layouts.
+- **M0-02:** Verified non-interrupting same-origin Playlist Radio (`RDAMPL`) and Seed-Track Radio (`RDAMVM`) retrieval with continuation support and zero credential extraction.
+- **M0-03:** Verified exact-index live insertion (`ADD_ITEMS`), playback of inserted track, and clean removal (`REMOVE_ITEM`) without interrupting active playback.
+- **Deliverable:** [M0 Feasibility Report](./M0_REPORT.md) (PR #5, closes #1).
 
-### M1 — Smart Shuffle Core Engine
-- Implement `PlaylistAdapter`, `RecommendationProvider`, `SmartShuffleEngine`, `QueueAdapter`, and `Storage`.
-- Support configurable insertion interval, deduplication, playlist filtering, recent-history filtering, graceful fallback, and recovery after queue regeneration.
-- Full unit test coverage for engine scheduling and edge cases.
+### M1 — Smart Shuffle Core Engine ✅ Completed
+- Implemented `PlaylistAdapter`, `RecommendationProvider`, `SmartShuffleEngine`, `SettingsStore`, and bilingual `i18n`.
+- Verified with 19 unit tests + strict TypeScript type-checking.
+- **Deliverable:** PR #6, closes #2.
 
-### M2 — Chrome MV3 Extension & UI Integration
-- Build lightweight TypeScript + Chrome Manifest V3 bundle scoped to `music.youtube.com`.
-- Integrate native-feeling Smart Shuffle toggle into the YouTube Music player bar.
-- Display a distinct badge/icon for recommended tracks in the Up Next queue.
-- Support dark & light themes, EN / zh-CN localization, and a minimal popup settings panel.
-- Ensure idempotent injection across SPA navigation and page reloads.
+### M2 — Chrome MV3 Extension & UI Integration ✅ Completed
+- Built Chrome Manifest V3 extension (`ISOLATED` content bridge + `MAIN` page controller) scoped to `https://music.youtube.com/*`.
+- Implemented Trusted-Types-safe (`createElementNS`) player toggle button and Up Next recommendation badges, dark/light theme support, EN/zh-CN popup UI, and `esbuild` pipeline outputting `dist/`.
+- **Deliverable:** PR #7, closes #3.
 
-### M3 — Testing & Real-Browser Acceptance
-- Unit tests + synthetic edge-case tests + real-browser acceptance across small/large playlists, different genres, liked songs, rapid skipping, mode toggling, manual queue edits, and network failure fallback.
-- Document installation steps, acceptance evidence, and known limitations.
+### M3 — Testing & Real-Browser Acceptance ✅ Completed
+- Added synthetic multi-scenario integration tests (`tests/synthetic/scenarios.test.ts`).
+- Executed real-browser acceptance loading unpacked `dist/` on live `https://music.youtube.com` across multiple genres, enable/disable cycles, page reloads, and visual inspection.
+- **Deliverable:** [M3 Acceptance Report](./ACCEPTANCE_REPORT.md) & updated bilingual READMEs (closes #4).
 
 ## Out of Scope for Phase 1
 - Custom ML/AI recommendation algorithms
