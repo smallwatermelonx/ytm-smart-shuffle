@@ -38,6 +38,7 @@ export class SmartShuffleController {
   private readonly ui: PlayerUiInjector;
 
   private settings: SmartShuffleSettings = { ...DEFAULT_SETTINGS };
+  private uiMode: PlaybackMode = 'sequential';
   private knownPlaylistIds = new Set<string>();
   private hydratedPlaylists = new Set<string>();
   private sessionInsertedIds = new Set<string>();
@@ -59,7 +60,9 @@ export class SmartShuffleController {
   private subscribedToStore = false;
 
   constructor() {
-    this.ui = new PlayerUiInjector(() => this.handleUiToggle());
+    this.ui = new PlayerUiInjector((event) =>
+      this.handleNativeShuffleClick(event)
+    );
   }
 
   start(): void {
@@ -109,6 +112,12 @@ export class SmartShuffleController {
       const intervalChanged = this.settings.interval !== data.settings.interval;
       this.settings = data.settings;
 
+      if (this.settings.enabled) {
+        this.uiMode = 'smart-shuffle';
+      } else if (wasEnabled) {
+        this.uiMode = 'sequential';
+      }
+
       this.syncUi();
 
       if (wasEnabled && !this.settings.enabled) {
@@ -144,24 +153,52 @@ export class SmartShuffleController {
     this.scheduleReconcile(600);
   };
 
-  private handleUiToggle(): void {
-    const nextEnabled = !this.settings.enabled;
-    this.settings = { ...this.settings, enabled: nextEnabled };
-    this.reconcileEpoch++;
+  /**
+   * Spotify-style 3-state cycle directly on YouTube Music's native Shuffle button:
+   *   1) sequential -> shuffle (native YTM click passes through!)
+   *   2) shuffle -> smart-shuffle (intercepted; weaves recs without interrupting playback)
+   *   3) smart-shuffle -> sequential (intercepted; cleans up unplayed recs without interruption)
+   */
+  private handleNativeShuffleClick(event: MouseEvent): void {
+    if (this.uiMode === 'sequential') {
+      // Let YouTube Music's native Shuffle execute normally
+      this.uiMode = 'shuffle';
+      this.syncUi();
+      this.publishStatus();
+      return;
+    }
 
+    if (this.uiMode === 'shuffle') {
+      // Intercept so YTM does NOT re-shuffle and interrupt the current song
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      this.uiMode = 'smart-shuffle';
+      this.settings = { ...this.settings, enabled: true };
+      this.reconcileEpoch++;
+      this.postToContent({
+        channel: BRIDGE_CHANNEL,
+        source: 'page',
+        type: 'UPDATE_SETTINGS',
+        patch: { enabled: true },
+      });
+      this.syncUi();
+      this.scheduleReconcile(150);
+      return;
+    }
+
+    // smart-shuffle -> sequential (Off)
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    this.uiMode = 'sequential';
+    this.settings = { ...this.settings, enabled: false };
+    this.reconcileEpoch++;
     this.postToContent({
       channel: BRIDGE_CHANNEL,
       source: 'page',
       type: 'UPDATE_SETTINGS',
-      patch: { enabled: nextEnabled },
+      patch: { enabled: false },
     });
-    this.syncUi();
-
-    if (nextEnabled) {
-      this.activateSmartShuffle();
-    } else {
-      this.cleanupUnplayedRecommendations();
-    }
+    this.cleanupUnplayedRecommendations();
   }
 
   private activateSmartShuffle(): void {
@@ -308,7 +345,12 @@ export class SmartShuffleController {
       );
 
       // Abort cleanly if settings disabled, playlist switched, or queue regenerated during fetch
-      if (isStale()) return;
+      if (isStale()) {
+        if (this.settings.enabled) {
+          this.pendingReconcile = true;
+        }
+        return;
+      }
 
       if (candidates.length === 0) {
         const providerErr = this.recommendationProvider.getLastError();
@@ -346,11 +388,19 @@ export class SmartShuffleController {
         });
       }
 
-      if (isStale()) return;
+      if (isStale()) {
+        if (this.settings.enabled) {
+          this.pendingReconcile = true;
+        }
+        return;
+      }
 
       this.lastError = null;
       this.health = 'active';
       this.syncUi();
+      // Polymer's dom-repeat flushes recycled queue-item .data asynchronously
+      window.setTimeout(() => this.ui.refreshQueueBadges(), 250);
+      window.setTimeout(() => this.ui.refreshQueueBadges(), 800);
       this.publishStatus();
     } catch (err) {
       this.lastError = err instanceof Error ? err.message : String(err);
@@ -365,14 +415,13 @@ export class SmartShuffleController {
     }
   }
 
-  private computePlaybackMode(shuffleEnabled: boolean): PlaybackMode {
-    if (this.settings.enabled) return 'smart-shuffle';
-    return shuffleEnabled ? 'shuffle' : 'sequential';
+  private computePlaybackMode(): PlaybackMode {
+    return this.uiMode;
   }
 
   private syncUi(): void {
     this.ui.updateState({
-      enabled: this.settings.enabled,
+      mode: this.uiMode,
       language: this.settings.language,
     });
   }
@@ -384,7 +433,7 @@ export class SmartShuffleController {
     ).length;
 
     const status: RuntimeStatus = {
-      mode: this.computePlaybackMode(snapshot.shuffleEnabled),
+      mode: this.computePlaybackMode(),
       enabled: this.settings.enabled,
       interval: this.settings.interval,
       playlistId: snapshot.playlistId,

@@ -20,6 +20,7 @@ export interface Messages {
   recommendedTooltip: string;
   statusHeading: string;
   statusNoTab: string;
+  statusNeedsRefresh: string;
   statusIdle: string;
   statusActive: (insertedCount: number) => string;
   statusDegradedNoCandidates: string;
@@ -30,6 +31,9 @@ export interface Messages {
   privacyNote: string;
   buttonTooltipEnable: string;
   buttonTooltipDisable: string;
+  tooltipCycleToShuffle: string;
+  tooltipCycleToSmartShuffle: string;
+  tooltipCycleToOff: string;
 }
 
 const EN_MESSAGES: Messages = {
@@ -55,6 +59,7 @@ const EN_MESSAGES: Messages = {
   recommendedTooltip: 'Recommended by YTM Smart Shuffle',
   statusHeading: 'Live Session',
   statusNoTab: 'Open music.youtube.com to use Smart Shuffle',
+  statusNeedsRefresh: 'Refresh your YouTube Music tab (F5) to activate',
   statusIdle: 'Ready — start playing a playlist',
   statusActive: (c) => `Active — ${c} recommended ${c === 1 ? 'track' : 'tracks'} queued`,
   statusDegradedNoCandidates: 'No new recommendations available — playing native shuffle',
@@ -65,6 +70,9 @@ const EN_MESSAGES: Messages = {
   privacyNote: 'Local only. Never modifies your playlists or uploads data.',
   buttonTooltipEnable: 'Enable Smart Shuffle (mix in YouTube Music recommendations)',
   buttonTooltipDisable: 'Disable Smart Shuffle (remove unplayed recommendations)',
+  tooltipCycleToShuffle: 'Shuffle (click again for Smart Shuffle)',
+  tooltipCycleToSmartShuffle: 'Shuffle: On — click for Smart Shuffle',
+  tooltipCycleToOff: 'Smart Shuffle: On — click to turn off',
 };
 
 const ZH_MESSAGES: Messages = {
@@ -87,6 +95,7 @@ const ZH_MESSAGES: Messages = {
   recommendedTooltip: '由 YTM Smart Shuffle 推荐',
   statusHeading: '当前状态',
   statusNoTab: '请先打开 music.youtube.com',
+  statusNeedsRefresh: '请刷新 YouTube Music 页面（F5）以启用插件',
   statusIdle: '就绪 — 播放任意歌单后自动生效',
   statusActive: (c) => `运行中 — 队列已穿插 ${c} 首待播推荐歌曲`,
   statusDegradedNoCandidates: '暂无更多新推荐，已自动降级为普通随机播放',
@@ -97,6 +106,9 @@ const ZH_MESSAGES: Messages = {
   privacyNote: '仅本地运行，不修改原始歌单，不上传任何播放数据。',
   buttonTooltipEnable: '开启智能随机播放（穿插 YouTube Music 推荐歌曲）',
   buttonTooltipDisable: '关闭智能随机播放（移除尚未播放的推荐歌曲）',
+  tooltipCycleToShuffle: '随机播放（再次点击切换至智能随机）',
+  tooltipCycleToSmartShuffle: '原生随机已开启 — 再点一次开启智能随机',
+  tooltipCycleToOff: '智能随机已开启 — 再点一次关闭随机',
 };
 
 export function resolveLanguage(

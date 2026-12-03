@@ -48,6 +48,7 @@ const els = {
 let currentSettings: SmartShuffleSettings;
 let currentStatus: RuntimeStatus | null = null;
 let hasYtmTab = false;
+let tabReachable = false;
 
 function render(): void {
   const msg = getMessages(currentSettings.language);
@@ -81,6 +82,9 @@ function render(): void {
 
   if (!hasYtmTab) {
     els.statusText.textContent = msg.statusNoTab;
+  } else if (!tabReachable) {
+    els.statusDot.classList.add('degraded');
+    els.statusText.textContent = msg.statusNeedsRefresh;
   } else if (!currentStatus || currentStatus.health === 'idle') {
     els.statusText.textContent = msg.statusIdle;
   } else if (currentStatus.health === 'active') {
@@ -111,6 +115,7 @@ async function queryYtmTabStatus(): Promise<void> {
     const target = tabs.find((t) => t.active) ?? tabs[0];
     if (!target?.id) {
       hasYtmTab = false;
+      tabReachable = false;
       currentStatus = null;
       return;
     }
@@ -118,8 +123,10 @@ async function queryYtmTabStatus(): Promise<void> {
     const response = (await chrome.tabs.sendMessage(target.id, {
       type: 'GET_STATUS',
     })) as { ok?: boolean; status?: RuntimeStatus | null } | undefined;
+    tabReachable = Boolean(response?.ok);
     currentStatus = response?.status ?? null;
   } catch {
+    tabReachable = false;
     currentStatus = null;
   }
 }
