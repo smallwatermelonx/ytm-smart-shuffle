@@ -1,0 +1,173 @@
+import type { QueueSnapshot, QueueTrack } from './types';
+
+export const INSERTED_MARKER_KEY = '__ytmSmartShuffleInserted';
+
+export interface RawRunsText {
+  runs?: Array<{ text?: string }>;
+}
+
+export interface RawPlaylistPanelVideoRenderer {
+  videoId?: string;
+  title?: RawRunsText;
+  longBylineText?: RawRunsText;
+  shortBylineText?: RawRunsText;
+  selected?: boolean;
+  navigationEndpoint?: {
+    watchEndpoint?: {
+      playlistId?: string;
+      videoId?: string;
+    };
+  };
+  [INSERTED_MARKER_KEY]?: boolean;
+}
+
+export interface RawQueueItem {
+  playlistPanelVideoRenderer?: RawPlaylistPanelVideoRenderer;
+  playlistPanelVideoWrapperRenderer?: {
+    primaryRenderer?: {
+      playlistPanelVideoRenderer?: RawPlaylistPanelVideoRenderer;
+    };
+  };
+}
+
+export interface RawYtmQueueState {
+  items?: RawQueueItem[];
+  selectedItemIndex?: number;
+  shuffleEnabled?: boolean;
+  isGenerating?: boolean;
+  playlistId?: string;
+  header?: {
+    playlistId?: string;
+  };
+  nextQueueItemId?: number;
+}
+
+export function unwrapQueueRenderer(
+  item: RawQueueItem | null | undefined
+): RawPlaylistPanelVideoRenderer | null {
+  if (!item || typeof item !== 'object') return null;
+  if (item.playlistPanelVideoRenderer) {
+    return item.playlistPanelVideoRenderer;
+  }
+  return (
+    item.playlistPanelVideoWrapperRenderer?.primaryRenderer
+      ?.playlistPanelVideoRenderer ?? null
+  );
+}
+
+export function readRunsText(field: RawRunsText | undefined): string {
+  if (!field?.runs || !Array.isArray(field.runs)) return '';
+  return field.runs.map((r) => r.text ?? '').join('').trim();
+}
+
+export function parseQueueSnapshot(
+  rawQueue: RawYtmQueueState | null | undefined,
+  trackedInsertedVideoIds: ReadonlySet<string> = new Set()
+): QueueSnapshot {
+  const rawItems = Array.isArray(rawQueue?.items) ? rawQueue.items : [];
+  const items: QueueTrack[] = [];
+  let selectedFromItems = -1;
+  let detectedPlaylistId: string | null =
+    rawQueue?.playlistId ?? rawQueue?.header?.playlistId ?? null;
+
+  for (let i = 0; i < rawItems.length; i++) {
+    const renderer = unwrapQueueRenderer(rawItems[i]);
+    if (!renderer?.videoId) continue;
+
+    const itemPlaylistId =
+      renderer.navigationEndpoint?.watchEndpoint?.playlistId;
+    if (!detectedPlaylistId && itemPlaylistId && !itemPlaylistId.startsWith('RDAM')) {
+      detectedPlaylistId = itemPlaylistId;
+    }
+
+    const selected = Boolean(renderer.selected);
+    if (selected && selectedFromItems === -1) {
+      selectedFromItems = items.length;
+    }
+
+    const isMarked = Boolean(renderer[INSERTED_MARKER_KEY]);
+    const isExtensionInserted =
+      isMarked || trackedInsertedVideoIds.has(renderer.videoId);
+
+    items.push({
+      index: i,
+      videoId: renderer.videoId,
+      title: readRunsText(renderer.title),
+      artist:
+        readRunsText(renderer.shortBylineText) ||
+        readRunsText(renderer.longBylineText),
+      selected,
+      playlistId: itemPlaylistId,
+      isExtensionInserted,
+    });
+  }
+
+  let currentIndex = -1;
+  if (
+    typeof rawQueue?.selectedItemIndex === 'number' &&
+    rawQueue.selectedItemIndex >= 0 &&
+    rawQueue.selectedItemIndex < items.length
+  ) {
+    currentIndex = rawQueue.selectedItemIndex;
+  } else {
+    currentIndex = selectedFromItems;
+  }
+
+  return {
+    playlistId: detectedPlaylistId,
+    currentIndex,
+    shuffleEnabled: Boolean(rawQueue?.shuffleEnabled),
+    isGenerating: Boolean(rawQueue?.isGenerating),
+    items,
+  };
+}
+
+/**
+ * Extracts non-extension-inserted (original playlist) video IDs from a queue snapshot.
+ */
+export function extractOriginalVideoIds(snapshot: QueueSnapshot): Set<string> {
+  const ids = new Set<string>();
+  for (const item of snapshot.items) {
+    if (!item.isExtensionInserted && item.videoId) {
+      ids.add(item.videoId);
+    }
+  }
+  return ids;
+}
+
+/**
+ * Computes a lightweight signature of the original (non-inserted) track order
+ * to detect when native shuffle or a playlist switch regenerated the queue.
+ */
+export function computeOriginalQueueSignature(snapshot: QueueSnapshot): string {
+  const originalIds = snapshot.items
+    .filter((t) => !t.isExtensionInserted)
+    .slice(0, 12)
+    .map((t) => t.videoId);
+  return `${snapshot.playlistId ?? 'none'}::${originalIds.join(',')}`;
+}
+
+/**
+ * Selects up to `maxSeeds` representative track IDs from the original playlist
+ * for Seed-Track Radio fallback (distributed across start, middle, and upcoming items).
+ */
+export function selectRepresentativeSeeds(
+  snapshot: QueueSnapshot,
+  maxSeeds: number = 3
+): string[] {
+  const originals = snapshot.items.filter((t) => !t.isExtensionInserted);
+  if (originals.length === 0) return [];
+  if (originals.length <= maxSeeds) {
+    return originals.map((t) => t.videoId);
+  }
+  const seeds: string[] = [];
+  const step = Math.floor(originals.length / maxSeeds);
+  for (let i = 0; i < maxSeeds; i++) {
+    const idx = Math.min(i * step, originals.length - 1);
+    const id = originals[idx]?.videoId;
+    if (id && !seeds.includes(id)) {
+      seeds.push(id);
+    }
+  }
+  return seeds;
+}
