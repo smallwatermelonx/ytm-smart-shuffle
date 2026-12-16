@@ -55,6 +55,8 @@ export class SmartShuffleController {
   private reconcileEpoch = 0;
   private isReconciling = false;
   private pendingReconcile = false;
+  private needsQueueShuffle = false;
+  private nativeShuffleAttemptedKey: string | null = null;
   private debounceTimer: number | null = null;
   private storePollTimer: number | null = null;
   private subscribedToStore = false;
@@ -169,11 +171,13 @@ export class SmartShuffleController {
     }
 
     if (this.uiMode === 'shuffle') {
-      // Intercept so YTM does NOT re-shuffle and interrupt the current song
+      // Intercept so YTM does NOT re-shuffle and interrupt the current song;
+      // reconcile() will apply an uninterrupted Fisher-Yates shuffle to upcoming tracks.
       event.preventDefault();
       event.stopImmediatePropagation();
       this.uiMode = 'smart-shuffle';
       this.settings = { ...this.settings, enabled: true };
+      this.needsQueueShuffle = true;
       this.reconcileEpoch++;
       this.postToContent({
         channel: BRIDGE_CHANNEL,
@@ -191,6 +195,7 @@ export class SmartShuffleController {
     event.stopImmediatePropagation();
     this.uiMode = 'sequential';
     this.settings = { ...this.settings, enabled: false };
+    this.needsQueueShuffle = false;
     this.reconcileEpoch++;
     this.postToContent({
       channel: BRIDGE_CHANNEL,
@@ -202,13 +207,17 @@ export class SmartShuffleController {
   }
 
   private activateSmartShuffle(): void {
+    this.needsQueueShuffle = true;
     const snapshot = this.queueAdapter.getSnapshot();
     // If queue is loaded and not yet shuffled, trigger native shuffle first
+    // so large playlists (>25 tracks) pull a server-wide mix before our
+    // client-side Fisher-Yates pass runs.
     if (
       snapshot.items.length > 1 &&
       !snapshot.shuffleEnabled &&
       !snapshot.isGenerating
     ) {
+      this.nativeShuffleAttemptedKey = snapshot.playlistId ?? '__queue__';
       this.queueAdapter.triggerNativeShuffle();
       this.scheduleReconcile(1200);
       return;
@@ -264,7 +273,7 @@ export class SmartShuffleController {
 
     this.isReconciling = true;
     try {
-      const snapshot = this.queueAdapter.getSnapshot();
+      let snapshot = this.queueAdapter.getSnapshot();
 
       // Detect playlist switch or native queue regeneration
       const signature = computeOriginalQueueSignature(snapshot);
@@ -275,6 +284,8 @@ export class SmartShuffleController {
         this.sessionInsertedIds.clear();
         this.recommendationProvider.reset(this.activePlaylistId);
         this.lastOriginalSignature = signature;
+        this.nativeShuffleAttemptedKey = null;
+        this.needsQueueShuffle = this.settings.enabled;
         this.hydratePlaylistInBackground(this.activePlaylistId);
       } else {
         for (const id of extractOriginalVideoIds(snapshot)) {
@@ -290,6 +301,7 @@ export class SmartShuffleController {
       }
 
       if (!this.settings.enabled) {
+        this.needsQueueShuffle = false;
         this.health = 'idle';
         this.syncUi();
         this.publishStatus();
@@ -301,6 +313,34 @@ export class SmartShuffleController {
         this.syncUi();
         this.publishStatus();
         return;
+      }
+
+      // When switching to a new unshuffled playlist with Smart Shuffle already enabled,
+      // trigger native shuffle once so large playlists (>25 tracks) pull a server-wide
+      // mix before our client-side Fisher-Yates pass runs.
+      const playlistAttemptKey = snapshot.playlistId ?? '__queue__';
+      if (
+        this.needsQueueShuffle &&
+        !snapshot.shuffleEnabled &&
+        snapshot.items.length > 1 &&
+        this.nativeShuffleAttemptedKey !== playlistAttemptKey
+      ) {
+        this.nativeShuffleAttemptedKey = playlistAttemptKey;
+        if (this.queueAdapter.triggerNativeShuffle()) {
+          this.scheduleReconcile(1200);
+          return;
+        }
+      }
+
+      // Apply true unbiased Fisher-Yates shuffle to upcoming original tracks
+      // without interrupting the currently playing song.
+      if (this.needsQueueShuffle) {
+        this.needsQueueShuffle = false;
+        if (this.queueAdapter.shuffleUpcomingOriginalTracks()) {
+          snapshot = this.queueAdapter.getSnapshot();
+          this.lastOriginalSignature = computeOriginalQueueSignature(snapshot);
+          this.reconcileEpoch++;
+        }
       }
 
       const epoch = this.reconcileEpoch;

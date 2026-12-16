@@ -1,3 +1,4 @@
+import { fisherYatesShuffle } from './random';
 import type { QueueSnapshot, QueueTrack } from './types';
 
 export const INSERTED_MARKER_KEY = '__ytmSmartShuffleInserted';
@@ -156,25 +157,24 @@ export function computeOriginalQueueSignature(snapshot: QueueSnapshot): string {
 
 /**
  * Selects up to `maxSeeds` representative track IDs from the original playlist
- * for Seed-Track Radio fallback (distributed across start, middle, and upcoming items).
+ * for Seed-Track Radio fallback using Fisher-Yates random sampling so repeated
+ * sessions explore different corners of the playlist.
  */
 export function selectRepresentativeSeeds(
   snapshot: QueueSnapshot,
-  maxSeeds: number = 3
+  maxSeeds: number = 3,
+  rng?: () => number
 ): string[] {
-  const originals = snapshot.items.filter((t) => !t.isExtensionInserted);
-  if (originals.length === 0) return [];
-  if (originals.length <= maxSeeds) {
-    return originals.map((t) => t.videoId);
-  }
-  const seeds: string[] = [];
-  const step = Math.floor(originals.length / maxSeeds);
-  for (let i = 0; i < maxSeeds; i++) {
-    const idx = Math.min(i * step, originals.length - 1);
-    const id = originals[idx]?.videoId;
-    if (id && !seeds.includes(id)) {
-      seeds.push(id);
+  const uniqueIds: string[] = [];
+  const seen = new Set<string>();
+  for (const track of snapshot.items) {
+    if (!track.isExtensionInserted && track.videoId && !seen.has(track.videoId)) {
+      seen.add(track.videoId);
+      uniqueIds.push(track.videoId);
     }
   }
-  return seeds;
+  if (uniqueIds.length <= maxSeeds) {
+    return uniqueIds;
+  }
+  return fisherYatesShuffle(uniqueIds, rng).slice(0, maxSeeds);
 }

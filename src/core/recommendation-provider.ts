@@ -1,3 +1,4 @@
+import { cryptoRandom, fisherYatesShuffle } from './random';
 import type {
   RecommendationCandidate,
   RecommendationTransport,
@@ -12,6 +13,7 @@ export interface CandidateFilterContext {
 
 export interface RecommendationProviderOptions {
   now?: () => number;
+  rng?: () => number;
   maxTransientRetries?: number;
   baseCooldownMs?: number;
 }
@@ -20,14 +22,16 @@ const DEFAULT_MAX_TRANSIENT_RETRIES = 3;
 const DEFAULT_BASE_COOLDOWN_MS = 15_000;
 
 /**
- * Maintains an ordered recommendation candidate pool for the active playlist.
- * - Preserves YouTube Music's native recommendation ranking.
+ * Maintains a randomized recommendation candidate pool for the active playlist.
+ * - Shuffles each fetched candidate batch with Fisher-Yates so repeated
+ *   sessions do not deterministically pick the same top radio tracks.
  * - Falls back from Playlist Radio (RDAMPL) to Seed-Track Radio (RDAMVM).
  * - Recovers from transient network errors via bounded retries + cooldown
  *   instead of permanently exhausting recommendation sources on a single blip.
  */
 export class RecommendationProvider {
   private readonly nowFn: () => number;
+  private readonly rngFn: () => number;
   private readonly maxTransientRetries: number;
   private readonly baseCooldownMs: number;
 
@@ -47,6 +51,7 @@ export class RecommendationProvider {
     options: RecommendationProviderOptions = {}
   ) {
     this.nowFn = options.now ?? (() => Date.now());
+    this.rngFn = options.rng ?? cryptoRandom;
     this.maxTransientRetries =
       options.maxTransientRetries ?? DEFAULT_MAX_TRANSIENT_RETRIES;
     this.baseCooldownMs = options.baseCooldownMs ?? DEFAULT_BASE_COOLDOWN_MS;
@@ -95,16 +100,18 @@ export class RecommendationProvider {
     candidates: RecommendationCandidate[],
     filter: CandidateFilterContext
   ): number {
-    let added = 0;
+    const fresh: RecommendationCandidate[] = [];
     for (const c of candidates) {
       if (!c.videoId || this.seenCandidateIds.has(c.videoId)) continue;
       this.seenCandidateIds.add(c.videoId);
       if (this.isEligible(c.videoId, filter)) {
-        this.pool.push(c);
-        added++;
+        fresh.push(c);
       }
     }
-    return added;
+    if (fresh.length === 0) return 0;
+    const shuffled = fisherYatesShuffle(fresh, this.rngFn);
+    this.pool.push(...shuffled);
+    return shuffled.length;
   }
 
   /**

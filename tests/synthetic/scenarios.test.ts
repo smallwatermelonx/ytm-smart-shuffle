@@ -155,12 +155,13 @@ describe('Synthetic End-to-End Scenarios (M3 Tier 2)', () => {
       'E',
     ]);
     const smallInserted = await small.reconcile(provider, 3);
-    expect(smallInserted).toEqual(['REC_1']);
+    expect(smallInserted).toHaveLength(1);
+    expect(smallInserted[0]).toMatch(/^REC_\d+$/);
     expect(small.snapshot().items.map((t) => t.videoId)).toEqual([
       'A',
       'B',
       'C',
-      'REC_1',
+      smallInserted[0],
       'D',
       'E',
     ]);
@@ -190,25 +191,30 @@ describe('Synthetic End-to-End Scenarios (M3 Tier 2)', () => {
       Array.from({ length: 15 }, (_, i) => `S${i + 1}`)
     );
 
-    // Initial reconcile inserts R_1 at index 3 and R_2 at index 7
-    await harness.reconcile(provider, 3);
-    expect(harness.snapshot().items[3]?.videoId).toBe('R_1');
-    expect(harness.snapshot().items[7]?.videoId).toBe('R_2');
+    // Initial reconcile inserts two recommended tracks at index 3 and index 7
+    const initialInserted = await harness.reconcile(provider, 3);
+    expect(initialInserted).toHaveLength(2);
+    const firstRec = initialInserted[0]!;
+    const secondRec = initialInserted[1]!;
+    expect(harness.snapshot().items[3]?.videoId).toBe(firstRec);
+    expect(harness.snapshot().items[7]?.videoId).toBe(secondRec);
 
-    // Rapidly advance to R_1 (index 3) — currently playing a recommended track
+    // Rapidly advance to firstRec (index 3) — currently playing a recommended track
     harness.advanceTo(3);
 
-    // Disabling Smart Shuffle removes R_2 (unplayed) but keeps R_1 (currently playing!)
+    // Disabling Smart Shuffle removes secondRec (unplayed) but keeps firstRec (currently playing!)
     const removedCount = harness.disable();
     expect(removedCount).toBe(1);
-    expect(harness.snapshot().items[3]?.videoId).toBe('R_1');
+    expect(harness.snapshot().items[3]?.videoId).toBe(firstRec);
     expect(
-      harness.snapshot().items.some((t) => t.videoId === 'R_2')
+      harness.snapshot().items.some((t) => t.videoId === secondRec)
     ).toBe(false);
 
-    // Re-enabling inserts fresh unique candidates (no duplicate R_1 or R_2)
+    // Re-enabling inserts fresh unique candidates (no duplicate firstRec or secondRec)
     const reInserted = await harness.reconcile(provider, 3);
-    expect(reInserted.every((id) => id !== 'R_1' && id !== 'R_2')).toBe(true);
+    expect(reInserted.every((id) => id !== firstRec && id !== secondRec)).toBe(
+      true
+    );
   });
 
   it('respects manual user queue edits and does not overwrite user moves', async () => {
@@ -269,7 +275,8 @@ describe('Synthetic End-to-End Scenarios (M3 Tier 2)', () => {
     ]);
     const lmInserted = await lmHarness.reconcile(provider, 3);
     expect(fetchPlaylistRadio).not.toHaveBeenCalled();
-    expect(lmInserted).toEqual(['LMREC_1']);
+    expect(lmInserted).toHaveLength(1);
+    expect(lmInserted[0]).toMatch(/^LMREC_\d+$/);
 
     // Network failure on another playlist -> zero throws, queue remains intact
     const offlineHarness = new SyntheticQueueHarness('PL_OFFLINE', [

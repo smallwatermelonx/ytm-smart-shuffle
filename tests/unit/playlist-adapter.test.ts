@@ -103,7 +103,7 @@ describe('PlaylistAdapter', () => {
     expect(sigShuffled).not.toBe(sigBase);
   });
 
-  it('selects evenly distributed representative seeds excluding inserted tracks', () => {
+  it('selects unique random representative seeds excluding inserted tracks', () => {
     const snap = parseQueueSnapshot({
       playlistId: 'PL_1',
       items: [
@@ -123,6 +123,11 @@ describe('PlaylistAdapter', () => {
     });
 
     const seeds = selectRepresentativeSeeds(snap, 3);
-    expect(seeds).toEqual(['A', 'C', 'E']);
+    expect(seeds).toHaveLength(3);
+    expect(new Set(seeds).size).toBe(3);
+    expect(seeds).not.toContain('R1');
+    for (const s of seeds) {
+      expect(['A', 'B', 'C', 'D', 'E', 'F']).toContain(s);
+    }
   });
 });
