@@ -1,7 +1,9 @@
 import {
   DEFAULT_SETTINGS,
+  MAX_FADE_DURATION_SEC,
   MAX_INTERVAL,
   MAX_RECENT_HISTORY,
+  MIN_FADE_DURATION_SEC,
   MIN_INTERVAL,
   RECENT_HISTORY_TTL_MS,
   type LanguageSetting,
@@ -15,13 +17,22 @@ export const HISTORY_STORAGE_KEY = 'ytm_smart_shuffle_history_v1';
 
 export type SmartShufflePrefs = Pick<
   SmartShuffleSettings,
-  'enabled' | 'interval' | 'language'
+  'enabled' | 'interval' | 'language' | 'fadeEnabled' | 'fadeDurationSec'
 >;
 
 export function clampInterval(value: unknown): number {
   const num = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(num)) return DEFAULT_SETTINGS.interval;
   return Math.max(MIN_INTERVAL, Math.min(MAX_INTERVAL, Math.round(num)));
+}
+
+export function clampFadeDuration(value: unknown): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return DEFAULT_SETTINGS.fadeDurationSec;
+  return Math.max(
+    MIN_FADE_DURATION_SEC,
+    Math.min(MAX_FADE_DURATION_SEC, Math.round(num))
+  );
 }
 
 export function normalizeLanguage(value: unknown): LanguageSetting {
@@ -65,6 +76,8 @@ export function normalizePrefs(raw: unknown): SmartShufflePrefs {
       enabled: DEFAULT_SETTINGS.enabled,
       interval: DEFAULT_SETTINGS.interval,
       language: DEFAULT_SETTINGS.language,
+      fadeEnabled: DEFAULT_SETTINGS.fadeEnabled,
+      fadeDurationSec: DEFAULT_SETTINGS.fadeDurationSec,
     };
   }
   const obj = raw as Partial<SmartShufflePrefs>;
@@ -72,6 +85,11 @@ export function normalizePrefs(raw: unknown): SmartShufflePrefs {
     enabled: Boolean(obj.enabled),
     interval: clampInterval(obj.interval),
     language: normalizeLanguage(obj.language),
+    fadeEnabled:
+      typeof obj.fadeEnabled === 'boolean'
+        ? obj.fadeEnabled
+        : DEFAULT_SETTINGS.fadeEnabled,
+    fadeDurationSec: clampFadeDuration(obj.fadeDurationSec),
   };
 }
 
@@ -170,6 +188,8 @@ export class SettingsStore {
         enabled: normalized.enabled,
         interval: normalized.interval,
         language: normalized.language,
+        fadeEnabled: normalized.fadeEnabled,
+        fadeDurationSec: normalized.fadeDurationSec,
       };
       await Promise.all([
         this.backend.set(PREFS_STORAGE_KEY, prefs),
@@ -189,6 +209,8 @@ export class SettingsStore {
         enabled: partial.enabled ?? current.enabled,
         interval: partial.interval ?? current.interval,
         language: partial.language ?? current.language,
+        fadeEnabled: partial.fadeEnabled ?? current.fadeEnabled,
+        fadeDurationSec: partial.fadeDurationSec ?? current.fadeDurationSec,
       });
       await this.backend.set(PREFS_STORAGE_KEY, nextPrefs);
       return {
@@ -214,6 +236,8 @@ export class SettingsStore {
         enabled: current.enabled,
         interval: current.interval,
         language: current.language,
+        fadeEnabled: current.fadeEnabled,
+        fadeDurationSec: current.fadeDurationSec,
         recentRecommendations,
       };
     });
@@ -227,6 +251,8 @@ export class SettingsStore {
         enabled: current.enabled,
         interval: current.interval,
         language: current.language,
+        fadeEnabled: current.fadeEnabled,
+        fadeDurationSec: current.fadeDurationSec,
         recentRecommendations: [],
       };
     });
