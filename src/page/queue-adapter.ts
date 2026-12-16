@@ -9,10 +9,114 @@ import { fisherYatesShuffle } from '../core/random';
 import type { QueueSnapshot } from '../core/types';
 import { fetchQueueItemPayload } from './innertube';
 
-interface YtmReduxStore {
+export interface YtmReduxStore {
   getState(): { queue?: RawYtmQueueState };
   dispatch(action: { type: string; payload?: unknown }): void;
   subscribe(listener: () => void): () => void;
+}
+
+function cloneQueueItemForReinsert(item: RawQueueItem): RawQueueItem {
+  let cloned: RawQueueItem;
+  try {
+    cloned = JSON.parse(JSON.stringify(item)) as RawQueueItem;
+  } catch {
+    cloned = item;
+  }
+  const renderer = unwrapQueueRenderer(cloned) as
+    | (Record<string, unknown> & { selected?: boolean })
+    | null;
+  if (renderer) {
+    renderer.selected = false;
+    delete renderer['queueItemId'];
+  }
+  return cloned;
+}
+
+/**
+ * Applies a true client-side Fisher-Yates shuffle to all upcoming original
+ * tracks (`index > currentIndex`) in-place without touching or interrupting
+ * the currently playing track. Deep-clones items and strips stale `queueItemId`
+ * so Polymer's dom-repeat and YTM's Redux store cleanly re-render the new order.
+ */
+export function shuffleStoreUpcomingTracks(
+  store: YtmReduxStore,
+  rng?: () => number
+): boolean {
+  const rawQueue = store.getState()?.queue;
+  const rawItems = Array.isArray(rawQueue?.items) ? rawQueue.items : [];
+  const snapshot = parseQueueSnapshot(rawQueue);
+  const currentIndex = snapshot.currentIndex;
+
+  if (currentIndex < 0 || rawItems.length <= currentIndex + 2) {
+    return false;
+  }
+
+  const upcomingOriginals: RawQueueItem[] = [];
+  for (let i = currentIndex + 1; i < rawItems.length; i++) {
+    const rawItem = rawItems[i];
+    if (!rawItem) continue;
+    const renderer = unwrapQueueRenderer(rawItem);
+    if (!renderer?.videoId || renderer[INSERTED_MARKER_KEY]) continue;
+    upcomingOriginals.push(rawItem);
+  }
+
+  if (upcomingOriginals.length < 2) {
+    return false;
+  }
+
+  let shuffled = fisherYatesShuffle(upcomingOriginals, rng);
+  const sameOrder = shuffled.every((item, idx) => item === upcomingOriginals[idx]);
+  if (sameOrder && shuffled.length >= 2) {
+    shuffled = [...shuffled.slice(1), shuffled[0]!];
+  }
+
+  const clonedItems = shuffled.map(cloneQueueItemForReinsert);
+  const expectedLength = currentIndex + 1 + clonedItems.length;
+
+  for (let i = rawItems.length - 1; i > currentIndex; i--) {
+    store.dispatch({
+      type: 'REMOVE_ITEM',
+      payload: i,
+    });
+  }
+
+  const freshQueue = store.getState()?.queue;
+  store.dispatch({
+    type: 'ADD_ITEMS',
+    payload: {
+      nextQueueItemId: freshQueue?.nextQueueItemId,
+      index: currentIndex + 1,
+      items: clonedItems,
+      shuffleEnabled: false,
+      shouldAssignIds: true,
+    },
+  });
+
+  // Fallback: if YTM's reducer did not accept multi-item ADD_ITEMS, insert one by one
+  const afterLength = store.getState()?.queue?.items?.length ?? 0;
+  if (afterLength < expectedLength) {
+    for (let i = afterLength - 1; i > currentIndex; i--) {
+      store.dispatch({
+        type: 'REMOVE_ITEM',
+        payload: i,
+      });
+    }
+    for (let idx = 0; idx < clonedItems.length; idx++) {
+      const q = store.getState()?.queue;
+      store.dispatch({
+        type: 'ADD_ITEMS',
+        payload: {
+          nextQueueItemId: q?.nextQueueItemId,
+          index: currentIndex + 1 + idx,
+          items: [clonedItems[idx]!],
+          shuffleEnabled: false,
+          shouldAssignIds: true,
+        },
+      });
+    }
+  }
+
+  return true;
 }
 
 interface YtmQueueController {
@@ -152,74 +256,15 @@ export class YtmQueueAdapter {
     return true;
   }
 
-  /**
-   * Applies a true client-side Fisher-Yates shuffle to all upcoming original
-   * tracks (`index > currentIndex`) in-place without touching or interrupting
-   * the currently playing track.
-   */
   shuffleUpcomingOriginalTracks(rng?: () => number): boolean {
     const store = this.getStore();
     if (!store) return false;
 
-    const rawQueue = store.getState()?.queue;
-    const rawItems = Array.isArray(rawQueue?.items) ? rawQueue.items : [];
-    const snapshot = parseQueueSnapshot(rawQueue);
-    const currentIndex = snapshot.currentIndex;
-
-    if (currentIndex < 0 || rawItems.length <= currentIndex + 2) {
-      return false;
-    }
-
-    const upcomingOriginals: RawQueueItem[] = [];
-    for (let i = currentIndex + 1; i < rawItems.length; i++) {
-      const rawItem = rawItems[i];
-      if (!rawItem) continue;
-      const renderer = unwrapQueueRenderer(rawItem);
-      if (!renderer?.videoId || renderer[INSERTED_MARKER_KEY]) continue;
-      upcomingOriginals.push(rawItem);
-    }
-
-    if (upcomingOriginals.length < 2) {
-      return false;
-    }
-
-    let shuffled = fisherYatesShuffle(upcomingOriginals, rng);
-    const sameOrder = shuffled.every((item, idx) => item === upcomingOriginals[idx]);
-    if (sameOrder && shuffled.length >= 2) {
-      shuffled = [...shuffled.slice(1), shuffled[0]!];
-    }
-
-    for (const item of shuffled) {
-      const renderer = unwrapQueueRenderer(item);
-      if (renderer) {
-        renderer.selected = false;
-      }
-    }
-
     this.isBatchMutating = true;
     try {
-      for (let i = rawItems.length - 1; i > currentIndex; i--) {
-        store.dispatch({
-          type: 'REMOVE_ITEM',
-          payload: i,
-        });
-      }
-
-      const freshQueue = store.getState()?.queue;
-      store.dispatch({
-        type: 'ADD_ITEMS',
-        payload: {
-          nextQueueItemId: freshQueue?.nextQueueItemId,
-          index: currentIndex + 1,
-          items: shuffled,
-          shuffleEnabled: false,
-          shouldAssignIds: true,
-        },
-      });
+      return shuffleStoreUpcomingTracks(store, rng);
     } finally {
       this.isBatchMutating = false;
     }
-
-    return true;
   }
 }

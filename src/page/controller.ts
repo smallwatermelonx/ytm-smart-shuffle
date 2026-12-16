@@ -56,7 +56,7 @@ export class SmartShuffleController {
   private isReconciling = false;
   private pendingReconcile = false;
   private needsQueueShuffle = false;
-  private nativeShuffleAttemptedKey: string | null = null;
+  private lastShuffledSignature: string | null = null;
   private debounceTimer: number | null = null;
   private storePollTimer: number | null = null;
   private subscribedToStore = false;
@@ -196,6 +196,7 @@ export class SmartShuffleController {
     this.uiMode = 'sequential';
     this.settings = { ...this.settings, enabled: false };
     this.needsQueueShuffle = false;
+    this.lastShuffledSignature = null;
     this.reconcileEpoch++;
     this.postToContent({
       channel: BRIDGE_CHANNEL,
@@ -207,22 +208,13 @@ export class SmartShuffleController {
   }
 
   private activateSmartShuffle(): void {
+    // Do NOT call YTM's async triggerNativeShuffle() here: its delayed /next
+    // response overwrites our client-side Fisher-Yates shuffle back to YTM's
+    // biased order. Instead, let reconcile() apply an immediate, uninterrupted
+    // client-side Fisher-Yates shuffle directly to the upcoming queue.
     this.needsQueueShuffle = true;
-    const snapshot = this.queueAdapter.getSnapshot();
-    // If queue is loaded and not yet shuffled, trigger native shuffle first
-    // so large playlists (>25 tracks) pull a server-wide mix before our
-    // client-side Fisher-Yates pass runs.
-    if (
-      snapshot.items.length > 1 &&
-      !snapshot.shuffleEnabled &&
-      !snapshot.isGenerating
-    ) {
-      this.nativeShuffleAttemptedKey = snapshot.playlistId ?? '__queue__';
-      this.queueAdapter.triggerNativeShuffle();
-      this.scheduleReconcile(1200);
-      return;
-    }
-    this.scheduleReconcile(200);
+    this.lastShuffledSignature = null;
+    this.scheduleReconcile(180);
   }
 
   private cleanupUnplayedRecommendations(): void {
@@ -275,8 +267,12 @@ export class SmartShuffleController {
     try {
       let snapshot = this.queueAdapter.getSnapshot();
 
-      // Detect playlist switch or native queue regeneration
+      // Detect playlist switch or queue reload (including replaying the same playlist)
       const signature = computeOriginalQueueSignature(snapshot);
+      const hasExtensionInserted = snapshot.items.some(
+        (t) => t.isExtensionInserted
+      );
+
       if (snapshot.playlistId !== this.activePlaylistId) {
         this.reconcileEpoch++;
         this.activePlaylistId = snapshot.playlistId;
@@ -284,7 +280,7 @@ export class SmartShuffleController {
         this.sessionInsertedIds.clear();
         this.recommendationProvider.reset(this.activePlaylistId);
         this.lastOriginalSignature = signature;
-        this.nativeShuffleAttemptedKey = null;
+        this.lastShuffledSignature = null;
         this.needsQueueShuffle = this.settings.enabled;
         this.hydratePlaylistInBackground(this.activePlaylistId);
       } else {
@@ -297,11 +293,18 @@ export class SmartShuffleController {
         ) {
           this.reconcileEpoch++;
           this.lastOriginalSignature = signature;
+          // If YTM reloaded/replaced the queue (wiping all inserted items),
+          // re-trigger Fisher-Yates shuffle even for the same playlistId.
+          if (this.settings.enabled && !hasExtensionInserted) {
+            this.needsQueueShuffle = true;
+            this.lastShuffledSignature = null;
+          }
         }
       }
 
       if (!this.settings.enabled) {
         this.needsQueueShuffle = false;
+        this.lastShuffledSignature = null;
         this.health = 'idle';
         this.syncUi();
         this.publishStatus();
@@ -315,30 +318,19 @@ export class SmartShuffleController {
         return;
       }
 
-      // When switching to a new unshuffled playlist with Smart Shuffle already enabled,
-      // trigger native shuffle once so large playlists (>25 tracks) pull a server-wide
-      // mix before our client-side Fisher-Yates pass runs.
-      const playlistAttemptKey = snapshot.playlistId ?? '__queue__';
-      if (
-        this.needsQueueShuffle &&
-        !snapshot.shuffleEnabled &&
-        snapshot.items.length > 1 &&
-        this.nativeShuffleAttemptedKey !== playlistAttemptKey
-      ) {
-        this.nativeShuffleAttemptedKey = playlistAttemptKey;
-        if (this.queueAdapter.triggerNativeShuffle()) {
-          this.scheduleReconcile(1200);
-          return;
-        }
-      }
-
       // Apply true unbiased Fisher-Yates shuffle to upcoming original tracks
-      // without interrupting the currently playing song.
-      if (this.needsQueueShuffle) {
+      // without interrupting the currently playing song. Covers F5 refresh,
+      // entering Smart Shuffle, switching playlists, and replaying the same playlist.
+      if (
+        (this.needsQueueShuffle || this.lastShuffledSignature === null) &&
+        snapshot.items.length > snapshot.currentIndex + 2
+      ) {
         this.needsQueueShuffle = false;
         if (this.queueAdapter.shuffleUpcomingOriginalTracks()) {
           snapshot = this.queueAdapter.getSnapshot();
-          this.lastOriginalSignature = computeOriginalQueueSignature(snapshot);
+          const newSig = computeOriginalQueueSignature(snapshot);
+          this.lastOriginalSignature = newSig;
+          this.lastShuffledSignature = newSig;
           this.reconcileEpoch++;
         }
       }
