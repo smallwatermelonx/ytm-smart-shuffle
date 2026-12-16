@@ -70,7 +70,8 @@ export function hasUnshuffledUpcomingInQueue(
  */
 export function shuffleStoreUpcomingTracks(
   store: YtmReduxStore,
-  rng?: () => number
+  rng?: () => number,
+  avoidFirstVideoIds?: ReadonlySet<string>
 ): boolean {
   const rawQueue = store.getState()?.queue;
   const rawItems = Array.isArray(rawQueue?.items) ? rawQueue.items : [];
@@ -98,6 +99,22 @@ export function shuffleStoreUpcomingTracks(
   const sameOrder = shuffled.every((item, idx) => item === upcomingOriginals[idx]);
   if (sameOrder && shuffled.length >= 2) {
     shuffled = [...shuffled.slice(1), shuffled[0]!];
+  }
+
+  // Ensure the first upcoming track avoids recently used start tracks for this playlist
+  if (avoidFirstVideoIds && avoidFirstVideoIds.size > 0 && shuffled.length > 1) {
+    const firstVid = unwrapQueueRenderer(shuffled[0])?.videoId;
+    if (firstVid && avoidFirstVideoIds.has(firstVid)) {
+      const altIdx = shuffled.findIndex((item) => {
+        const vid = unwrapQueueRenderer(item)?.videoId;
+        return Boolean(vid) && !avoidFirstVideoIds.has(vid!);
+      });
+      if (altIdx > 0) {
+        const tmp = shuffled[0]!;
+        shuffled[0] = shuffled[altIdx]!;
+        shuffled[altIdx] = tmp;
+      }
+    }
   }
 
   const clonedItems = shuffled.map(cloneQueueItemForReinsert);
@@ -299,21 +316,25 @@ export class YtmQueueAdapter {
   }
 
   advanceToNextTrack(): boolean {
-    const nextBtn = document.querySelector<HTMLElement>(
+    const nextHost = document.querySelector<HTMLElement>(
       'ytmusic-player-bar .next-button, ytmusic-miniplayer .next-button'
     );
-    if (!nextBtn) return false;
-    nextBtn.click();
+    if (!nextHost) return false;
+    const innerBtn = nextHost.querySelector<HTMLElement>('button') ?? nextHost;
+    innerBtn.click();
     return true;
   }
 
-  shuffleUpcomingOriginalTracks(rng?: () => number): boolean {
+  shuffleUpcomingOriginalTracks(
+    rng?: () => number,
+    avoidFirstVideoIds?: ReadonlySet<string>
+  ): boolean {
     const store = this.getStore();
     if (!store) return false;
 
     this.isBatchMutating = true;
     try {
-      return shuffleStoreUpcomingTracks(store, rng);
+      return shuffleStoreUpcomingTracks(store, rng, avoidFirstVideoIds);
     } finally {
       this.isBatchMutating = false;
     }

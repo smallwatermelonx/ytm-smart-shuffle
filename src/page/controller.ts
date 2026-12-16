@@ -57,7 +57,8 @@ export class SmartShuffleController {
   private pendingReconcile = false;
   private needsQueueShuffle = false;
   private lastShuffledSignature: string | null = null;
-  private didRandomizeStartTrack = false;
+  private pendingStartTrackRandomize = false;
+  private recentStartTracksByPlaylist = new Map<string, string[]>();
   private debounceTimer: number | null = null;
   private storePollTimer: number | null = null;
   private subscribedToStore = false;
@@ -155,7 +156,7 @@ export class SmartShuffleController {
       if (!this.settings.enabled) return;
       this.needsQueueShuffle = true;
       this.lastShuffledSignature = null;
-      this.didRandomizeStartTrack = true; // Never interrupt mid-song on manual reshuffle
+      this.pendingStartTrackRandomize = false; // Never interrupt mid-song on manual reshuffle
       this.reconcileEpoch++;
       this.scheduleReconcile(50);
     }
@@ -189,6 +190,7 @@ export class SmartShuffleController {
       this.uiMode = 'smart-shuffle';
       this.settings = { ...this.settings, enabled: true };
       this.needsQueueShuffle = true;
+      this.pendingStartTrackRandomize = false;
       this.reconcileEpoch++;
       this.postToContent({
         channel: BRIDGE_CHANNEL,
@@ -225,6 +227,14 @@ export class SmartShuffleController {
     // client-side Fisher-Yates shuffle directly to the upcoming queue.
     this.needsQueueShuffle = true;
     this.lastShuffledSignature = null;
+    // Only randomize start track on fresh page load (before activePlaylistId is set)
+    // or if playback hasn't really started yet; never interrupt mid-song toggle.
+    if (
+      this.activePlaylistId === null ||
+      this.queueAdapter.getPlaybackCurrentTime() < 3
+    ) {
+      this.pendingStartTrackRandomize = true;
+    }
     this.scheduleReconcile(180);
   }
 
@@ -292,7 +302,7 @@ export class SmartShuffleController {
         this.recommendationProvider.reset(this.activePlaylistId);
         this.lastOriginalSignature = signature;
         this.lastShuffledSignature = null;
-        this.didRandomizeStartTrack = false;
+        this.pendingStartTrackRandomize = this.settings.enabled;
         this.needsQueueShuffle = this.settings.enabled;
         this.hydratePlaylistInBackground(this.activePlaylistId);
       } else {
@@ -306,11 +316,11 @@ export class SmartShuffleController {
           this.reconcileEpoch++;
           this.lastOriginalSignature = signature;
           // If YTM reloaded/replaced the queue (wiping all inserted items),
-          // re-trigger Fisher-Yates shuffle even for the same playlistId.
+          // re-trigger Fisher-Yates shuffle & start-track randomization even for the same playlistId.
           if (this.settings.enabled && !hasExtensionInserted) {
             this.needsQueueShuffle = true;
             this.lastShuffledSignature = null;
-            this.didRandomizeStartTrack = false;
+            this.pendingStartTrackRandomize = true;
           }
         }
       }
@@ -342,7 +352,12 @@ export class SmartShuffleController {
         snapshot.items.length > snapshot.currentIndex + 2
       ) {
         this.needsQueueShuffle = false;
-        if (this.queueAdapter.shuffleUpcomingOriginalTracks()) {
+        const playlistKey = snapshot.playlistId ?? '__queue__';
+        const recentStarts =
+          this.recentStartTracksByPlaylist.get(playlistKey) ?? [];
+        const avoidSet = new Set(recentStarts);
+
+        if (this.queueAdapter.shuffleUpcomingOriginalTracks(undefined, avoidSet)) {
           snapshot = this.queueAdapter.getSnapshot();
           const newSig = computeOriginalQueueSignature(snapshot);
           this.lastOriginalSignature = newSig;
@@ -350,19 +365,42 @@ export class SmartShuffleController {
           this.reconcileEpoch++;
           window.setTimeout(() => this.ui.refreshQueueBadges(), 200);
 
-          // When a fresh playlist just started at track #0 (< 3s played),
-          // advance into the freshly shuffled queue so even the first song
-          // is randomized instead of always starting with playlist track #1.
+          // On playlist switch / fresh playlist load, unconditionally advance
+          // to `currentIndex + 1` (the freshly shuffled random track avoiding
+          // recent start tracks). Do NOT require `currentIndex === 0` because
+          // YTM can retain the previous playlist's `selectedItemIndex` on
+          // sidebar Play switches!
           if (
-            !this.didRandomizeStartTrack &&
-            snapshot.currentIndex === 0 &&
-            this.queueAdapter.getPlaybackCurrentTime() < 3
+            this.pendingStartTrackRandomize &&
+            snapshot.currentIndex >= 0 &&
+            snapshot.currentIndex + 1 < snapshot.items.length
           ) {
-            this.didRandomizeStartTrack = true;
-            if (this.queueAdapter.advanceToNextTrack()) {
-              this.scheduleReconcile(400);
-              return;
+            this.pendingStartTrackRandomize = false;
+            const expectedFromIndex = snapshot.currentIndex;
+            const expectedPlaylistId = snapshot.playlistId;
+            const nextIdx = expectedFromIndex + 1;
+            const chosenStartId = snapshot.items[nextIdx]?.videoId;
+            if (chosenStartId) {
+              const updatedStarts = [
+                chosenStartId,
+                ...recentStarts.filter((id) => id !== chosenStartId),
+              ].slice(0, 12);
+              this.recentStartTracksByPlaylist.set(playlistKey, updatedStarts);
             }
+            // Wait 150ms for Polymer's player-bar to settle after batch ADD_ITEMS
+            // before clicking Next so the skip always takes effect.
+            window.setTimeout(() => {
+              if (!this.settings.enabled) return;
+              const live = this.queueAdapter.getSnapshot();
+              if (
+                live.playlistId === expectedPlaylistId &&
+                live.currentIndex === expectedFromIndex
+              ) {
+                this.queueAdapter.advanceToNextTrack();
+              }
+            }, 150);
+            this.scheduleReconcile(650);
+            return;
           }
         }
       }

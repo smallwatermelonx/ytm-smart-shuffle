@@ -112,15 +112,18 @@ export function parseQueueSnapshot(
     });
   }
 
+  // Prefer the item explicitly marked `selected: true` because YTM's top-level
+  // `selectedItemIndex` can remain stale from the previous playlist on sidebar
+  // Play switches. Fall back to `selectedItemIndex` only if no item is marked.
   let currentIndex = -1;
-  if (
+  if (selectedFromItems >= 0) {
+    currentIndex = selectedFromItems;
+  } else if (
     typeof rawQueue?.selectedItemIndex === 'number' &&
     rawQueue.selectedItemIndex >= 0 &&
     rawQueue.selectedItemIndex < items.length
   ) {
     currentIndex = rawQueue.selectedItemIndex;
-  } else {
-    currentIndex = selectedFromItems;
   }
 
   return {
