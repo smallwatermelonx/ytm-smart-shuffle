@@ -39,6 +39,7 @@ const els = {
   statusDot: document.getElementById('status-dot') as HTMLElement,
   statusText: document.getElementById('status-text') as HTMLElement,
   historyCount: document.getElementById('history-count') as HTMLElement,
+  reshuffleBtn: document.getElementById('reshuffle-btn') as HTMLButtonElement,
   clearHistoryBtn: document.getElementById(
     'clear-history-btn'
   ) as HTMLButtonElement,
@@ -103,6 +104,8 @@ function render(): void {
   els.historyCount.textContent = msg.historyCount(
     currentSettings.recentRecommendations.length
   );
+  els.reshuffleBtn.textContent = msg.reshuffleBtn;
+  els.reshuffleBtn.disabled = !currentSettings.enabled || !tabReachable;
   els.clearHistoryBtn.textContent = msg.clearHistoryBtn;
   els.privacyNote.textContent = msg.privacyNote;
 }
@@ -172,6 +175,24 @@ async function init(): Promise<void> {
     const lang = els.languageSelect.value as LanguageSetting;
     currentSettings = await settingsStore.patch({ language: lang });
     render();
+  });
+
+  els.reshuffleBtn.addEventListener('click', async () => {
+    try {
+      const tabs = await chrome.tabs.query({
+        url: 'https://music.youtube.com/*',
+      });
+      const target = tabs.find((t) => t.active) ?? tabs[0];
+      if (target?.id) {
+        await chrome.tabs.sendMessage(target.id, { type: 'RESHUFFLE_NOW' });
+      }
+    } catch {
+      // Ignore tab messaging errors
+    }
+    window.setTimeout(async () => {
+      await queryYtmTabStatus();
+      render();
+    }, 600);
   });
 
   els.clearHistoryBtn.addEventListener('click', async () => {

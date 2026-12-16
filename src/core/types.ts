@@ -133,4 +133,9 @@ export type ContentToPageMessage =
       channel: typeof BRIDGE_CHANNEL;
       source: 'content';
       type: 'CLEAR_HISTORY';
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      source: 'content';
+      type: 'RESHUFFLE_NOW';
     };
