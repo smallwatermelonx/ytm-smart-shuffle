@@ -292,6 +292,21 @@ export class YtmQueueAdapter {
     return hasUnshuffledUpcomingInQueue(store.getState()?.queue);
   }
 
+  getPlaybackCurrentTime(): number {
+    const video = document.querySelector('video');
+    const t = video?.currentTime;
+    return typeof t === 'number' && Number.isFinite(t) ? t : 0;
+  }
+
+  advanceToNextTrack(): boolean {
+    const nextBtn = document.querySelector<HTMLElement>(
+      'ytmusic-player-bar .next-button, ytmusic-miniplayer .next-button'
+    );
+    if (!nextBtn) return false;
+    nextBtn.click();
+    return true;
+  }
+
   shuffleUpcomingOriginalTracks(rng?: () => number): boolean {
     const store = this.getStore();
     if (!store) return false;
