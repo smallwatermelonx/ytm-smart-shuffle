@@ -26,6 +26,7 @@ export interface Messages {
   statusDegradedNoCandidates: string;
   statusDegradedError: string;
   clearHistoryBtn: string;
+  reshuffleBtn: string;
   historyCleared: string;
   historyCount: (count: number) => string;
   privacyNote: string;
@@ -65,6 +66,7 @@ const EN_MESSAGES: Messages = {
   statusDegradedNoCandidates: 'No new recommendations available — playing native shuffle',
   statusDegradedError: 'Recommendation fetch failed — playing native shuffle',
   clearHistoryBtn: 'Clear Recent History',
+  reshuffleBtn: 'Reshuffle Queue',
   historyCleared: 'Recent recommendation history cleared',
   historyCount: (c) => `${c} recent ${c === 1 ? 'track' : 'tracks'} tracked locally`,
   privacyNote: 'Local only. Never modifies your playlists or uploads data.',
@@ -101,6 +103,7 @@ const ZH_MESSAGES: Messages = {
   statusDegradedNoCandidates: '暂无更多新推荐，已自动降级为普通随机播放',
   statusDegradedError: '获取推荐失败，已自动降级为普通随机播放',
   clearHistoryBtn: '清空近期推荐记录',
+  reshuffleBtn: '立即重新洗牌',
   historyCleared: '已清空近期推荐记录',
   historyCount: (c) => `本地已记录 ${c} 首近期推荐歌曲（用于去重）`,
   privacyNote: '仅本地运行，不修改原始歌单，不上传任何播放数据。',

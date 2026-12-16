@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   INSERTED_MARKER_KEY,
+  SHUFFLED_MARKER_KEY,
   type RawQueueItem,
   type RawYtmQueueState,
 } from '../../src/core/playlist-adapter';
@@ -8,6 +9,7 @@ import { fisherYatesShuffle } from '../../src/core/random';
 import { RecommendationProvider } from '../../src/core/recommendation-provider';
 import type { RecommendationCandidate } from '../../src/core/types';
 import {
+  hasUnshuffledUpcomingInQueue,
   shuffleStoreUpcomingTracks,
   type YtmReduxStore,
 } from '../../src/page/queue-adapter';
@@ -98,8 +100,10 @@ describe('True Randomization (v0.1.3)', () => {
       },
     };
 
+    expect(hasUnshuffledUpcomingInQueue(queueState)).toBe(true);
     const ok = shuffleStoreUpcomingTracks(store);
     expect(ok).toBe(true);
+    expect(hasUnshuffledUpcomingInQueue(queueState)).toBe(false);
 
     const ids = queueState.items!.map(
       (it) => it.playlistPanelVideoRenderer?.videoId
@@ -107,7 +111,7 @@ describe('True Randomization (v0.1.3)', () => {
     expect(ids[0]).toBe('T0');
     expect(ids.slice(1).sort()).toEqual(['T1', 'T2', 'T3', 'T4', 'T5']);
     expect(ids.slice(1)).not.toEqual(['T1', 'T2', 'T3', 'T4', 'T5']);
-    // Stale queueItemId stripped on cloned items
+    // Stale queueItemId stripped and SHUFFLED_MARKER_KEY stamped on cloned items
     for (let i = 1; i < queueState.items!.length; i++) {
       const r = queueState.items![i]!.playlistPanelVideoRenderer as Record<
         string,
@@ -115,7 +119,15 @@ describe('True Randomization (v0.1.3)', () => {
       >;
       expect(r['queueItemId']).toBeUndefined();
       expect(r['selected']).toBe(false);
+      expect(r[SHUFFLED_MARKER_KEY]).toBe(true);
     }
+
+    // If YTM asynchronously replaces queue.items with fresh unshuffled items,
+    // hasUnshuffledUpcomingInQueue immediately detects it!
+    queueState.items = ['T0', 'T1', 'T2', 'T3'].map((id, idx) => ({
+      playlistPanelVideoRenderer: { videoId: id, selected: idx === 0 },
+    }));
+    expect(hasUnshuffledUpcomingInQueue(queueState)).toBe(true);
   });
 
   it('shuffleStoreUpcomingTracks falls back to single-item ADD_ITEMS if multi-item batch is rejected', () => {

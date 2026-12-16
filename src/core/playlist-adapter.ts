@@ -2,6 +2,7 @@ import { fisherYatesShuffle } from './random';
 import type { QueueSnapshot, QueueTrack } from './types';
 
 export const INSERTED_MARKER_KEY = '__ytmSmartShuffleInserted';
+export const SHUFFLED_MARKER_KEY = '__ytmSmartShuffleShuffled';
 
 export interface RawRunsText {
   runs?: Array<{ text?: string }>;
@@ -20,6 +21,7 @@ export interface RawPlaylistPanelVideoRenderer {
     };
   };
   [INSERTED_MARKER_KEY]?: boolean;
+  [SHUFFLED_MARKER_KEY]?: boolean;
 }
 
 export interface RawQueueItem {

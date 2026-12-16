@@ -109,6 +109,16 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
     return true;
   }
 
+  if (request.type === 'RESHUFFLE_NOW') {
+    postToPage({
+      channel: BRIDGE_CHANNEL,
+      source: 'content',
+      type: 'RESHUFFLE_NOW',
+    });
+    sendResponse({ ok: true });
+    return false;
+  }
+
   return false;
 });
 

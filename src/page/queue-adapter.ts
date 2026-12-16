@@ -1,5 +1,6 @@
 import {
   INSERTED_MARKER_KEY,
+  SHUFFLED_MARKER_KEY,
   parseQueueSnapshot,
   unwrapQueueRenderer,
   type RawQueueItem,
@@ -27,9 +28,38 @@ function cloneQueueItemForReinsert(item: RawQueueItem): RawQueueItem {
     | null;
   if (renderer) {
     renderer.selected = false;
+    renderer[SHUFFLED_MARKER_KEY] = true;
     delete renderer['queueItemId'];
   }
   return cloned;
+}
+
+/**
+ * Returns true if the live queue has at least 2 upcoming original tracks
+ * (`index > currentIndex`) that have NOT yet been stamped by our Fisher-Yates
+ * shuffle pass. This catches F5 reloads, sidebar Play clicks, playlist switches,
+ * async YTM queue overwrites, and newly loaded continuation pages reliably.
+ */
+export function hasUnshuffledUpcomingInQueue(
+  rawQueue: RawYtmQueueState | null | undefined
+): boolean {
+  const rawItems = Array.isArray(rawQueue?.items) ? rawQueue.items : [];
+  const snapshot = parseQueueSnapshot(rawQueue);
+  const currentIndex = snapshot.currentIndex;
+  if (currentIndex < 0 || rawItems.length <= currentIndex + 2) {
+    return false;
+  }
+
+  let unshuffledCount = 0;
+  for (let i = currentIndex + 1; i < rawItems.length; i++) {
+    const renderer = unwrapQueueRenderer(rawItems[i]);
+    if (!renderer?.videoId || renderer[INSERTED_MARKER_KEY]) continue;
+    if (!renderer[SHUFFLED_MARKER_KEY]) {
+      unshuffledCount++;
+      if (unshuffledCount >= 2) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -254,6 +284,12 @@ export class YtmQueueAdapter {
       payload: index,
     });
     return true;
+  }
+
+  hasUnshuffledUpcomingTracks(): boolean {
+    const store = this.getStore();
+    if (!store) return false;
+    return hasUnshuffledUpcomingInQueue(store.getState()?.queue);
   }
 
   shuffleUpcomingOriginalTracks(rng?: () => number): boolean {

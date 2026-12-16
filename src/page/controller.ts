@@ -147,6 +147,15 @@ export class SmartShuffleController {
       this.settings = { ...this.settings, recentRecommendations: [] };
       this.recommendationProvider.reset(this.activePlaylistId);
       this.publishStatus();
+      return;
+    }
+
+    if (data.type === 'RESHUFFLE_NOW') {
+      if (!this.settings.enabled) return;
+      this.needsQueueShuffle = true;
+      this.lastShuffledSignature = null;
+      this.reconcileEpoch++;
+      this.scheduleReconcile(50);
     }
   };
 
@@ -319,10 +328,13 @@ export class SmartShuffleController {
       }
 
       // Apply true unbiased Fisher-Yates shuffle to upcoming original tracks
-      // without interrupting the currently playing song. Covers F5 refresh,
-      // entering Smart Shuffle, switching playlists, and replaying the same playlist.
+      // without interrupting the currently playing song. Ground-truth marker check
+      // guarantees F5 refresh, sidebar Play clicks, playlist switches, and async
+      // YTM queue overwrites never leave the Up Next queue in fixed order.
       if (
-        (this.needsQueueShuffle || this.lastShuffledSignature === null) &&
+        (this.needsQueueShuffle ||
+          this.lastShuffledSignature === null ||
+          this.queueAdapter.hasUnshuffledUpcomingTracks()) &&
         snapshot.items.length > snapshot.currentIndex + 2
       ) {
         this.needsQueueShuffle = false;
@@ -332,6 +344,7 @@ export class SmartShuffleController {
           this.lastOriginalSignature = newSig;
           this.lastShuffledSignature = newSig;
           this.reconcileEpoch++;
+          window.setTimeout(() => this.ui.refreshQueueBadges(), 200);
         }
       }
 
