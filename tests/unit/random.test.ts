@@ -174,4 +174,37 @@ describe('True Randomization (v0.1.3)', () => {
     expect(ids.slice(1).sort()).toEqual(['A', 'B', 'C']);
     expect(ids).not.toContain('OLD_REC');
   });
+
+  it('shuffleStoreUpcomingTracks avoids recently used start tracks at index 1', () => {
+    const queueState: RawYtmQueueState = {
+      playlistId: 'PL_AVOID',
+      selectedItemIndex: 0,
+      nextQueueItemId: 10,
+      items: ['T0', 'T1', 'T2', 'T3', 'T4'].map((id, idx) => ({
+        playlistPanelVideoRenderer: { videoId: id, selected: idx === 0 },
+      })),
+    };
+
+    const store: YtmReduxStore = {
+      getState: () => ({ queue: queueState }),
+      subscribe: () => () => {},
+      dispatch(action) {
+        if (action.type === 'REMOVE_ITEM') {
+          queueState.items!.splice(action.payload as number, 1);
+        } else if (action.type === 'ADD_ITEMS') {
+          const p = action.payload as { index: number; items: RawQueueItem[] };
+          queueState.items!.splice(p.index, 0, ...p.items);
+        }
+      },
+    };
+
+    // Avoid T1, T2, T3 -> index 1 MUST be T4!
+    const ok = shuffleStoreUpcomingTracks(
+      store,
+      undefined,
+      new Set(['T1', 'T2', 'T3'])
+    );
+    expect(ok).toBe(true);
+    expect(queueState.items![1]?.playlistPanelVideoRenderer?.videoId).toBe('T4');
+  });
 });
