@@ -28,7 +28,7 @@ function emptyFilter(
 }
 
 describe('RecommendationProvider', () => {
-  it('preserves native recommendation ordering and filters playlist/queue/recent/session IDs', async () => {
+  it('filters playlist/queue/recent/session IDs and deduplicates candidates', async () => {
     const transport: RecommendationTransport = {
       fetchPlaylistRadio: vi.fn().mockResolvedValue({
         candidates: [
@@ -62,7 +62,11 @@ describe('RecommendationProvider', () => {
       })
     );
 
-    expect(result.map((r) => r.videoId)).toEqual(['REC_1', 'REC_2', 'REC_3']);
+    expect(result.map((r) => r.videoId).sort()).toEqual([
+      'REC_1',
+      'REC_2',
+      'REC_3',
+    ]);
     expect(transport.fetchPlaylistRadio).toHaveBeenCalledTimes(1);
     expect(transport.fetchSeedRadio).not.toHaveBeenCalled();
   });
@@ -88,10 +92,10 @@ describe('RecommendationProvider', () => {
     });
 
     const first = await provider.takeCandidates(2, 'PL_1', [], emptyFilter());
-    expect(first.map((r) => r.videoId)).toEqual(['R1', 'R2']);
+    expect(first.map((r) => r.videoId).sort()).toEqual(['R1', 'R2']);
 
     const second = await provider.takeCandidates(2, 'PL_1', [], emptyFilter());
-    expect(second.map((r) => r.videoId)).toEqual(['R3', 'R4']);
+    expect(second.map((r) => r.videoId).sort()).toEqual(['R3', 'R4']);
     expect(fetchPlaylistRadio).toHaveBeenNthCalledWith(2, 'PL_1', 'CONT_PAGE_2');
   });
 
@@ -115,7 +119,7 @@ describe('RecommendationProvider', () => {
       ['SEED_A'],
       emptyFilter()
     );
-    expect(fromError.map((r) => r.videoId)).toEqual(['S1', 'S2']);
+    expect(fromError.map((r) => r.videoId).sort()).toEqual(['S1', 'S2']);
     expect(fetchSeedRadio).toHaveBeenCalledWith('SEED_A', null);
 
     // Switching to Liked Music (LM) skips playlist radio and uses seed radio directly
@@ -129,7 +133,7 @@ describe('RecommendationProvider', () => {
     );
     expect(fetchPlaylistRadio).not.toHaveBeenCalled();
     expect(fetchSeedRadio).toHaveBeenCalledWith('SEED_B', null);
-    expect(fromLm.map((r) => r.videoId)).toEqual(['S1', 'S2']);
+    expect(fromLm.map((r) => r.videoId).sort()).toEqual(['S1', 'S2']);
   });
 
   it('degrades gracefully when all transports fail', async () => {

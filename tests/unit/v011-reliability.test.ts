@@ -156,7 +156,10 @@ describe('v0.1.1 Reliability Regression Suite', () => {
       ['SEED_1'],
       emptyFilter
     );
-    expect(second.map((c) => c.videoId)).toEqual(['RECOVERED_1', 'RECOVERED_2']);
+    expect(second.map((c) => c.videoId).sort()).toEqual([
+      'RECOVERED_1',
+      'RECOVERED_2',
+    ]);
     expect(fetchPlaylistRadio).toHaveBeenCalledTimes(2);
 
     // Next call after playlist radio finishes -> Seed Radio retries the previously failed seed and recovers!

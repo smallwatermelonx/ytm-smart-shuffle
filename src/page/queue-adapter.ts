@@ -5,6 +5,7 @@ import {
   type RawQueueItem,
   type RawYtmQueueState,
 } from '../core/playlist-adapter';
+import { fisherYatesShuffle } from '../core/random';
 import type { QueueSnapshot } from '../core/types';
 import { fetchQueueItemPayload } from './innertube';
 
@@ -25,6 +26,7 @@ interface YtmHostElement extends HTMLElement {
 
 export class YtmQueueAdapter {
   private unsubscribeFn: (() => void) | null = null;
+  private isBatchMutating = false;
 
   private getQueueController(): YtmQueueController | null {
     const app = document.querySelector('ytmusic-app') as YtmHostElement | null;
@@ -74,7 +76,10 @@ export class YtmQueueAdapter {
     const store = this.getStore();
     if (!store || typeof store.subscribe !== 'function') return false;
     this.unsubscribe();
-    this.unsubscribeFn = store.subscribe(listener);
+    this.unsubscribeFn = store.subscribe(() => {
+      if (this.isBatchMutating) return;
+      listener();
+    });
     return true;
   }
 
@@ -144,6 +149,77 @@ export class YtmQueueAdapter {
       type: 'REMOVE_ITEM',
       payload: index,
     });
+    return true;
+  }
+
+  /**
+   * Applies a true client-side Fisher-Yates shuffle to all upcoming original
+   * tracks (`index > currentIndex`) in-place without touching or interrupting
+   * the currently playing track.
+   */
+  shuffleUpcomingOriginalTracks(rng?: () => number): boolean {
+    const store = this.getStore();
+    if (!store) return false;
+
+    const rawQueue = store.getState()?.queue;
+    const rawItems = Array.isArray(rawQueue?.items) ? rawQueue.items : [];
+    const snapshot = parseQueueSnapshot(rawQueue);
+    const currentIndex = snapshot.currentIndex;
+
+    if (currentIndex < 0 || rawItems.length <= currentIndex + 2) {
+      return false;
+    }
+
+    const upcomingOriginals: RawQueueItem[] = [];
+    for (let i = currentIndex + 1; i < rawItems.length; i++) {
+      const rawItem = rawItems[i];
+      if (!rawItem) continue;
+      const renderer = unwrapQueueRenderer(rawItem);
+      if (!renderer?.videoId || renderer[INSERTED_MARKER_KEY]) continue;
+      upcomingOriginals.push(rawItem);
+    }
+
+    if (upcomingOriginals.length < 2) {
+      return false;
+    }
+
+    let shuffled = fisherYatesShuffle(upcomingOriginals, rng);
+    const sameOrder = shuffled.every((item, idx) => item === upcomingOriginals[idx]);
+    if (sameOrder && shuffled.length >= 2) {
+      shuffled = [...shuffled.slice(1), shuffled[0]!];
+    }
+
+    for (const item of shuffled) {
+      const renderer = unwrapQueueRenderer(item);
+      if (renderer) {
+        renderer.selected = false;
+      }
+    }
+
+    this.isBatchMutating = true;
+    try {
+      for (let i = rawItems.length - 1; i > currentIndex; i--) {
+        store.dispatch({
+          type: 'REMOVE_ITEM',
+          payload: i,
+        });
+      }
+
+      const freshQueue = store.getState()?.queue;
+      store.dispatch({
+        type: 'ADD_ITEMS',
+        payload: {
+          nextQueueItemId: freshQueue?.nextQueueItemId,
+          index: currentIndex + 1,
+          items: shuffled,
+          shuffleEnabled: false,
+          shouldAssignIds: true,
+        },
+      });
+    } finally {
+      this.isBatchMutating = false;
+    }
+
     return true;
   }
 }
