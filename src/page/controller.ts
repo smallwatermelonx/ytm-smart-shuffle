@@ -57,6 +57,7 @@ export class SmartShuffleController {
   private pendingReconcile = false;
   private needsQueueShuffle = false;
   private lastShuffledSignature: string | null = null;
+  private didRandomizeStartTrack = false;
   private debounceTimer: number | null = null;
   private storePollTimer: number | null = null;
   private subscribedToStore = false;
@@ -154,6 +155,7 @@ export class SmartShuffleController {
       if (!this.settings.enabled) return;
       this.needsQueueShuffle = true;
       this.lastShuffledSignature = null;
+      this.didRandomizeStartTrack = true; // Never interrupt mid-song on manual reshuffle
       this.reconcileEpoch++;
       this.scheduleReconcile(50);
     }
@@ -290,6 +292,7 @@ export class SmartShuffleController {
         this.recommendationProvider.reset(this.activePlaylistId);
         this.lastOriginalSignature = signature;
         this.lastShuffledSignature = null;
+        this.didRandomizeStartTrack = false;
         this.needsQueueShuffle = this.settings.enabled;
         this.hydratePlaylistInBackground(this.activePlaylistId);
       } else {
@@ -307,6 +310,7 @@ export class SmartShuffleController {
           if (this.settings.enabled && !hasExtensionInserted) {
             this.needsQueueShuffle = true;
             this.lastShuffledSignature = null;
+            this.didRandomizeStartTrack = false;
           }
         }
       }
@@ -345,6 +349,21 @@ export class SmartShuffleController {
           this.lastShuffledSignature = newSig;
           this.reconcileEpoch++;
           window.setTimeout(() => this.ui.refreshQueueBadges(), 200);
+
+          // When a fresh playlist just started at track #0 (< 3s played),
+          // advance into the freshly shuffled queue so even the first song
+          // is randomized instead of always starting with playlist track #1.
+          if (
+            !this.didRandomizeStartTrack &&
+            snapshot.currentIndex === 0 &&
+            this.queueAdapter.getPlaybackCurrentTime() < 3
+          ) {
+            this.didRandomizeStartTrack = true;
+            if (this.queueAdapter.advanceToNextTrack()) {
+              this.scheduleReconcile(400);
+              return;
+            }
+          }
         }
       }
 
