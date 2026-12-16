@@ -239,14 +239,15 @@ describe('Synthetic End-to-End Scenarios (M3 Tier 2)', () => {
       'G',
     ]);
 
-    await harness.reconcile(provider, 3);
-    // User manually removes M_1 from index 3
+    const initial = await harness.reconcile(provider, 3);
+    const removedId = initial[0]!;
+    // User manually removes the first recommended track from index 3
     harness.state.items!.splice(3, 1);
 
-    // Next reconcile sees M_2 is still queued (1 upcoming rec) and fills only 1 new slot
+    // Next reconcile sees the 2nd rec is still queued (1 upcoming rec) and fills only 1 new slot
     const afterEdit = await harness.reconcile(provider, 3);
     expect(afterEdit).toHaveLength(1);
-    expect(afterEdit[0]).not.toBe('M_1');
+    expect(afterEdit[0]).not.toBe(removedId);
   });
 
   it('handles Liked Songs (LM) via seed-track radio and degrades gracefully on network error', async () => {
