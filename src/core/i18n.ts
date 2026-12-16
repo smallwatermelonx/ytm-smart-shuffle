@@ -12,6 +12,8 @@ export interface Messages {
   modeSmartShuffle: string;
   intervalLabel: string;
   intervalDesc: (n: number) => string;
+  fadeLabel: string;
+  fadeDesc: (sec: number, enabled: boolean) => string;
   languageLabel: string;
   languageAuto: string;
   languageEn: string;
@@ -52,6 +54,11 @@ const EN_MESSAGES: Messages = {
     n === 1
       ? 'Insert 1 recommended song after every playlist song'
       : `Insert 1 recommended song every ${n} playlist songs`,
+  fadeLabel: 'Smooth Fade',
+  fadeDesc: (sec, enabled) =>
+    enabled
+      ? `Smooth ${sec}s fade-out & gentle intro fade-in between tracks`
+      : 'Audio fade-in / fade-out is off',
   languageLabel: 'Language',
   languageAuto: 'Auto',
   languageEn: 'English',
@@ -89,6 +96,11 @@ const ZH_MESSAGES: Messages = {
   modeSmartShuffle: '智能随机',
   intervalLabel: '推荐插入频率',
   intervalDesc: (n) => `每播放 ${n} 首原歌单歌曲，穿插 1 首推荐歌曲`,
+  fadeLabel: '平滑淡入淡出',
+  fadeDesc: (sec, enabled) =>
+    enabled
+      ? `歌曲结尾 ${sec} 秒平滑淡出、下首柔和淡入，消除切歌硬切感`
+      : '淡入淡出已关闭',
   languageLabel: '界面语言',
   languageAuto: '跟随系统',
   languageEn: 'English',

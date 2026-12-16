@@ -55,6 +55,26 @@
 
       <section class="card">
         <div class="row-between">
+          <div>
+            <span id="fade-label" class="label"></span>
+            <p id="fade-desc" class="hint"></p>
+          </div>
+          <label class="switch">
+            <input id="fade-toggle" type="checkbox" />
+            <span class="slider"></span>
+          </label>
+        </div>
+        <div class="interval-controls" style="margin-top:8px;">
+          <div class="presets" style="width:100%;">
+            <button type="button" class="preset-btn fade-preset-btn" data-fade="2">2s</button>
+            <button type="button" class="preset-btn fade-preset-btn" data-fade="3">3s</button>
+            <button type="button" class="preset-btn fade-preset-btn" data-fade="5">5s</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="row-between">
           <label for="language-select" id="language-label" class="label"></label>
           <select id="language-select" class="select">
             <option value="auto" id="lang-opt-auto"></option>

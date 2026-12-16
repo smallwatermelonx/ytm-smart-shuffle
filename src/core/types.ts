@@ -12,6 +12,8 @@ export interface SmartShuffleSettings {
   enabled: boolean;
   interval: number;
   language: LanguageSetting;
+  fadeEnabled: boolean;
+  fadeDurationSec: number;
   recentRecommendations: RecentRecommendation[];
 }
 
@@ -19,11 +21,15 @@ export const DEFAULT_SETTINGS: SmartShuffleSettings = {
   enabled: false,
   interval: 3,
   language: 'auto',
+  fadeEnabled: true,
+  fadeDurationSec: 3,
   recentRecommendations: [],
 };
 
 export const MIN_INTERVAL = 1;
 export const MAX_INTERVAL = 10;
+export const MIN_FADE_DURATION_SEC = 1;
+export const MAX_FADE_DURATION_SEC = 8;
 export const MAX_RECENT_HISTORY = 200;
 export const RECENT_HISTORY_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
@@ -102,7 +108,12 @@ export type PageToContentMessage =
       channel: typeof BRIDGE_CHANNEL;
       source: 'page';
       type: 'UPDATE_SETTINGS';
-      patch: Partial<Pick<SmartShuffleSettings, 'enabled' | 'interval' | 'language'>>;
+      patch: Partial<
+        Pick<
+          SmartShuffleSettings,
+          'enabled' | 'interval' | 'language' | 'fadeEnabled' | 'fadeDurationSec'
+        >
+      >;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;

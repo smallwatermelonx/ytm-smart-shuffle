@@ -19,6 +19,7 @@ import {
   type RuntimeStatus,
   type SmartShuffleSettings,
 } from '../core/types';
+import { YtmAudioFader } from './audio-fader';
 import {
   createInnertubeTransport,
   fetchPlaylistVideoIds,
@@ -32,6 +33,7 @@ const LOOKAHEAD_SLOTS = 2;
 
 export class SmartShuffleController {
   private readonly queueAdapter = new YtmQueueAdapter();
+  private readonly audioFader = new YtmAudioFader();
   private readonly recommendationProvider = new RecommendationProvider(
     createInnertubeTransport()
   );
@@ -76,6 +78,11 @@ export class SmartShuffleController {
     document.addEventListener('click', this.handleDocumentClickCapture, true);
 
     this.ui.start();
+    this.audioFader.start();
+    this.audioFader.updateConfig({
+      enabled: this.settings.fadeEnabled,
+      durationSec: this.settings.fadeDurationSec,
+    });
     this.tryAttachStore();
     this.storePollTimer = window.setInterval(() => {
       if (!this.subscribedToStore) {
@@ -139,6 +146,10 @@ export class SmartShuffleController {
       const wasEnabled = this.settings.enabled;
       const intervalChanged = this.settings.interval !== data.settings.interval;
       this.settings = data.settings;
+      this.audioFader.updateConfig({
+        enabled: this.settings.fadeEnabled,
+        durationSec: this.settings.fadeDurationSec,
+      });
 
       if (this.settings.enabled) {
         this.uiMode = 'smart-shuffle';

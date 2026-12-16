@@ -1,6 +1,7 @@
 import { getMessages } from '../core/i18n';
 import {
   SettingsStore,
+  clampFadeDuration,
   clampInterval,
   createChromeStorageBackend,
 } from '../core/storage';
@@ -26,7 +27,13 @@ const els = {
   intervalDec: document.getElementById('interval-dec') as HTMLButtonElement,
   intervalInc: document.getElementById('interval-inc') as HTMLButtonElement,
   presetBtns: Array.from(
-    document.querySelectorAll<HTMLButtonElement>('.preset-btn')
+    document.querySelectorAll<HTMLButtonElement>('.preset-btn[data-interval]')
+  ),
+  fadeLabel: document.getElementById('fade-label') as HTMLElement,
+  fadeDesc: document.getElementById('fade-desc') as HTMLElement,
+  fadeToggle: document.getElementById('fade-toggle') as HTMLInputElement,
+  fadePresetBtns: Array.from(
+    document.querySelectorAll<HTMLButtonElement>('.fade-preset-btn')
   ),
   languageLabel: document.getElementById('language-label') as HTMLElement,
   languageSelect: document.getElementById(
@@ -70,6 +77,21 @@ function render(): void {
   els.presetBtns.forEach((btn) => {
     const val = Number(btn.dataset.interval);
     btn.classList.toggle('active', val === currentSettings.interval);
+  });
+
+  els.fadeLabel.textContent = msg.fadeLabel;
+  els.fadeDesc.textContent = msg.fadeDesc(
+    currentSettings.fadeDurationSec,
+    currentSettings.fadeEnabled
+  );
+  els.fadeToggle.checked = currentSettings.fadeEnabled;
+  els.fadePresetBtns.forEach((btn) => {
+    const val = Number(btn.dataset.fade);
+    btn.classList.toggle(
+      'active',
+      currentSettings.fadeEnabled && val === currentSettings.fadeDurationSec
+    );
+    btn.disabled = !currentSettings.fadeEnabled;
   });
 
   els.languageLabel.textContent = msg.languageLabel;
@@ -168,6 +190,22 @@ async function init(): Promise<void> {
   els.presetBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
       void updateInterval(Number(btn.dataset.interval));
+    });
+  });
+
+  els.fadeToggle.addEventListener('change', async () => {
+    currentSettings = await settingsStore.patch({
+      fadeEnabled: els.fadeToggle.checked,
+    });
+    render();
+  });
+
+  els.fadePresetBtns.forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      currentSettings = await settingsStore.patch({
+        fadeDurationSec: clampFadeDuration(Number(btn.dataset.fade)),
+      });
+      render();
     });
   });
 

@@ -38,6 +38,8 @@ describe('Storage & i18n', () => {
       enabled: true,
       interval: 1,
       language: 'auto',
+      fadeEnabled: true,
+      fadeDurationSec: 3,
       recentRecommendations: [],
     });
   });
