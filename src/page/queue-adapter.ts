@@ -178,6 +178,9 @@ interface YtmHostElement extends HTMLElement {
 export class YtmQueueAdapter {
   private unsubscribeFn: (() => void) | null = null;
   private isBatchMutating = false;
+  private transitionMuteActive = false;
+  private transitionWasMuted = false;
+  private transitionMuteTimer: number | null = null;
 
   private getQueueController(): YtmQueueController | null {
     const app = document.querySelector('ytmusic-app') as YtmHostElement | null;
@@ -313,6 +316,40 @@ export class YtmQueueAdapter {
     const video = document.querySelector('video');
     const t = video?.currentTime;
     return typeof t === 'number' && Number.isFinite(t) ? t : 0;
+  }
+
+  /**
+   * Temporarily mutes the `<video>` element during a playlist-start shuffle
+   * hop so the user never hears a jarring snippet of track #0 before the
+   * randomized track begins. Guaranteed to auto-restore after `failsafeMs`.
+   */
+  beginTransitionMute(failsafeMs: number = 2200): void {
+    const video = document.querySelector('video');
+    if (!video) return;
+    if (!this.transitionMuteActive) {
+      this.transitionMuteActive = true;
+      this.transitionWasMuted = video.muted;
+    }
+    video.muted = true;
+    if (this.transitionMuteTimer !== null) {
+      window.clearTimeout(this.transitionMuteTimer);
+    }
+    this.transitionMuteTimer = window.setTimeout(() => {
+      this.releaseTransitionMute();
+    }, failsafeMs);
+  }
+
+  releaseTransitionMute(): void {
+    if (this.transitionMuteTimer !== null) {
+      window.clearTimeout(this.transitionMuteTimer);
+      this.transitionMuteTimer = null;
+    }
+    if (!this.transitionMuteActive) return;
+    this.transitionMuteActive = false;
+    const video = document.querySelector('video');
+    if (video) {
+      video.muted = this.transitionWasMuted;
+    }
   }
 
   advanceToNextTrack(): boolean {

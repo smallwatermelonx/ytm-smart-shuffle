@@ -58,6 +58,7 @@ export class SmartShuffleController {
   private needsQueueShuffle = false;
   private lastShuffledSignature: string | null = null;
   private pendingStartTrackRandomize = false;
+  private fastSwitchPending = false;
   private recentStartTracksByPlaylist = new Map<string, string[]>();
   private debounceTimer: number | null = null;
   private storePollTimer: number | null = null;
@@ -72,6 +73,7 @@ export class SmartShuffleController {
   start(): void {
     window.addEventListener('message', this.handleWindowMessage);
     window.addEventListener('yt-navigate-finish', this.handleNavigation);
+    document.addEventListener('click', this.handleDocumentClickCapture, true);
 
     this.ui.start();
     this.tryAttachStore();
@@ -91,12 +93,34 @@ export class SmartShuffleController {
   private tryAttachStore(): void {
     if (this.subscribedToStore || !this.queueAdapter.isReady()) return;
     this.subscribedToStore = this.queueAdapter.subscribe(() => {
-      this.scheduleReconcile();
+      this.scheduleReconcile(
+        this.fastSwitchPending ? 30 : RECONCILE_DEBOUNCE_MS
+      );
     });
     if (this.subscribedToStore) {
       this.scheduleReconcile();
     }
   }
+
+  /**
+   * Capture-phase click handler on playlist-level Play buttons (left sidebar
+   * hover Play & playlist header Play). Immediately mutes `<video>` before YTM
+   * decodes track #0 and switches to fast 30ms reconcile so jumping to the
+   * randomized starting track is completely silent and seamless.
+   */
+  private handleDocumentClickCapture = (event: MouseEvent): void => {
+    if (!this.settings.enabled) return;
+    const target = event.target as HTMLElement | null;
+    if (!target || typeof target.closest !== 'function') return;
+    const playlistPlayBtn = target.closest(
+      'ytmusic-guide-entry-renderer ytmusic-play-button-renderer, ytmusic-responsive-header-renderer ytmusic-play-button-renderer'
+    );
+    if (!playlistPlayBtn) return;
+
+    this.queueAdapter.beginTransitionMute(2200);
+    this.fastSwitchPending = true;
+    this.pendingStartTrackRandomize = true;
+  };
 
   private postToContent(msg: PageToContentMessage): void {
     window.postMessage(msg, window.location.origin);
@@ -328,6 +352,8 @@ export class SmartShuffleController {
       if (!this.settings.enabled) {
         this.needsQueueShuffle = false;
         this.lastShuffledSignature = null;
+        this.fastSwitchPending = false;
+        this.queueAdapter.releaseTransitionMute();
         this.health = 'idle';
         this.syncUi();
         this.publishStatus();
@@ -376,6 +402,7 @@ export class SmartShuffleController {
             snapshot.currentIndex + 1 < snapshot.items.length
           ) {
             this.pendingStartTrackRandomize = false;
+            this.fastSwitchPending = false;
             const expectedFromIndex = snapshot.currentIndex;
             const expectedPlaylistId = snapshot.playlistId;
             const nextIdx = expectedFromIndex + 1;
@@ -387,10 +414,14 @@ export class SmartShuffleController {
               ].slice(0, 12);
               this.recentStartTracksByPlaylist.set(playlistKey, updatedStarts);
             }
-            // Wait 150ms for Polymer's player-bar to settle after batch ADD_ITEMS
-            // before clicking Next so the skip always takes effect.
+            // Ensure `<video>` is muted during the brief skip so track #0 is
+            // never audibly heard, then unmute cleanly once the random track loads.
+            this.queueAdapter.beginTransitionMute(2000);
             window.setTimeout(() => {
-              if (!this.settings.enabled) return;
+              if (!this.settings.enabled) {
+                this.queueAdapter.releaseTransitionMute();
+                return;
+              }
               const live = this.queueAdapter.getSnapshot();
               if (
                 live.playlistId === expectedPlaylistId &&
@@ -398,11 +429,21 @@ export class SmartShuffleController {
               ) {
                 this.queueAdapter.advanceToNextTrack();
               }
-            }, 150);
-            this.scheduleReconcile(650);
+              // Release mute once YTM starts loading/playing the randomized track
+              window.setTimeout(() => {
+                this.queueAdapter.releaseTransitionMute();
+              }, 220);
+            }, 60);
+            this.scheduleReconcile(550);
             return;
           }
         }
+      }
+
+      // If we had a pending transition mute (e.g. single-track playlist), release it now
+      if (this.fastSwitchPending) {
+        this.fastSwitchPending = false;
+        this.queueAdapter.releaseTransitionMute();
       }
 
       const epoch = this.reconcileEpoch;
