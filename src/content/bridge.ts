@@ -1,6 +1,7 @@
 import {
   HISTORY_STORAGE_KEY,
   PREFS_STORAGE_KEY,
+  SHUFFLE_MEMORY_STORAGE_KEY,
   SettingsStore,
   createChromeStorageBackend,
 } from '../core/storage';
@@ -61,6 +62,11 @@ window.addEventListener('message', (event: MessageEvent) => {
     return;
   }
 
+  if (msg.type === 'RECORD_PLAYLIST_START') {
+    void settingsStore.recordPlaylistStarts(msg.playlistKey, msg.videoIds);
+    return;
+  }
+
   if (msg.type === 'STATUS_UPDATE') {
     latestStatus = msg.status;
   }
@@ -68,7 +74,13 @@ window.addEventListener('message', (event: MessageEvent) => {
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== 'local') return;
-  if (!changes[PREFS_STORAGE_KEY] && !changes[HISTORY_STORAGE_KEY]) return;
+  if (
+    !changes[PREFS_STORAGE_KEY] &&
+    !changes[HISTORY_STORAGE_KEY] &&
+    !changes[SHUFFLE_MEMORY_STORAGE_KEY]
+  ) {
+    return;
+  }
   void syncSettingsToPage();
 });
 

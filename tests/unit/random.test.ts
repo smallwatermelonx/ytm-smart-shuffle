@@ -9,7 +9,9 @@ import { fisherYatesShuffle } from '../../src/core/random';
 import { RecommendationProvider } from '../../src/core/recommendation-provider';
 import type { RecommendationCandidate } from '../../src/core/types';
 import {
+  cloneQueueItemForReinsert,
   hasUnshuffledUpcomingInQueue,
+  relocateStoreTrackToRandomUpcomingSlot,
   shuffleStoreUpcomingTracks,
   type YtmReduxStore,
 } from '../../src/page/queue-adapter';
@@ -23,7 +25,7 @@ function makeCandidates(count: number): RecommendationCandidate[] {
   }));
 }
 
-describe('True Randomization (v0.1.3)', () => {
+describe('True Randomization & Atomic Queue Replacement (v0.3.0)', () => {
   it('fisherYatesShuffle returns an exact permutation without mutating input and varies across runs', () => {
     const input = Array.from({ length: 20 }, (_, i) => `T${i + 1}`);
     const snapshot = input.slice();
@@ -37,7 +39,6 @@ describe('True Randomization (v0.1.3)', () => {
       outcomes.add(shuffled.join(','));
     }
 
-    // Probability of 10 runs of 20 items all producing identical order is ~0
     expect(outcomes.size).toBeGreaterThan(1);
   });
 
@@ -71,7 +72,7 @@ describe('True Randomization (v0.1.3)', () => {
     expect(firstPicks.size).toBeGreaterThan(1);
   });
 
-  it('shuffleStoreUpcomingTracks shuffles upcoming originals without touching currentIndex and strips stale queueItemId', () => {
+  it('shuffleStoreUpcomingTracks uses Add-First then Trim-Tail-Second so queue length never drops to 1', () => {
     const queueState: RawYtmQueueState = {
       playlistId: 'PL_TEST',
       selectedItemIndex: 0,
@@ -85,6 +86,8 @@ describe('True Randomization (v0.1.3)', () => {
       })),
     };
 
+    let minLengthDuringMutations = queueState.items!.length;
+
     const store: YtmReduxStore = {
       getState: () => ({ queue: queueState }),
       subscribe: () => () => {},
@@ -97,6 +100,10 @@ describe('True Randomization (v0.1.3)', () => {
           queueState.nextQueueItemId =
             (queueState.nextQueueItemId ?? 0) + p.items.length;
         }
+        minLengthDuringMutations = Math.min(
+          minLengthDuringMutations,
+          queueState.items!.length
+        );
       },
     };
 
@@ -104,6 +111,8 @@ describe('True Randomization (v0.1.3)', () => {
     const ok = shuffleStoreUpcomingTracks(store);
     expect(ok).toBe(true);
     expect(hasUnshuffledUpcomingInQueue(queueState)).toBe(false);
+    // Crucial invariant: queue never shrank to 1 (which would disable .next-button & trigger YTM continuation)
+    expect(minLengthDuringMutations).toBeGreaterThanOrEqual(6);
 
     const ids = queueState.items!.map(
       (it) => it.playlistPanelVideoRenderer?.videoId
@@ -111,7 +120,7 @@ describe('True Randomization (v0.1.3)', () => {
     expect(ids[0]).toBe('T0');
     expect(ids.slice(1).sort()).toEqual(['T1', 'T2', 'T3', 'T4', 'T5']);
     expect(ids.slice(1)).not.toEqual(['T1', 'T2', 'T3', 'T4', 'T5']);
-    // Stale queueItemId stripped and SHUFFLED_MARKER_KEY stamped on cloned items
+
     for (let i = 1; i < queueState.items!.length; i++) {
       const r = queueState.items![i]!.playlistPanelVideoRenderer as Record<
         string,
@@ -122,15 +131,62 @@ describe('True Randomization (v0.1.3)', () => {
       expect(r[SHUFFLED_MARKER_KEY]).toBe(true);
     }
 
-    // If YTM asynchronously replaces queue.items with fresh unshuffled items,
-    // hasUnshuffledUpcomingInQueue immediately detects it!
+    // Delayed /next overwrite with fresh unshuffled items is caught immediately
     queueState.items = ['T0', 'T1', 'T2', 'T3'].map((id, idx) => ({
       playlistPanelVideoRenderer: { videoId: id, selected: idx === 0 },
     }));
     expect(hasUnshuffledUpcomingInQueue(queueState)).toBe(true);
   });
 
-  it('shuffleStoreUpcomingTracks falls back to single-item ADD_ITEMS if multi-item batch is rejected', () => {
+  it('cloneQueueItemForReinsert deeply cleans playlistPanelVideoWrapperRenderer and counterpart renderers', () => {
+    const wrappedItem: RawQueueItem = {
+      queueItemId: '99',
+      playlistPanelVideoWrapperRenderer: {
+        queueItemId: '99',
+        primaryRenderer: {
+          playlistPanelVideoRenderer: {
+            videoId: 'AUDIO_VER',
+            selected: true,
+            queueItemId: '99',
+          },
+        },
+        counterpart: [
+          {
+            counterpartRenderer: {
+              playlistPanelVideoRenderer: {
+                videoId: 'MV_VER',
+                selected: true,
+                queueItemId: '100',
+              },
+            },
+          },
+        ],
+      },
+    };
+
+    const cleaned = cloneQueueItemForReinsert(wrappedItem);
+    expect(cleaned.queueItemId).toBeUndefined();
+    expect(
+      cleaned.playlistPanelVideoWrapperRenderer?.queueItemId
+    ).toBeUndefined();
+
+    const primary =
+      cleaned.playlistPanelVideoWrapperRenderer?.primaryRenderer
+        ?.playlistPanelVideoRenderer;
+    const counterpart =
+      cleaned.playlistPanelVideoWrapperRenderer?.counterpart?.[0]
+        ?.counterpartRenderer?.playlistPanelVideoRenderer;
+
+    expect(primary?.selected).toBe(false);
+    expect(primary?.queueItemId).toBeUndefined();
+    expect(primary?.[SHUFFLED_MARKER_KEY]).toBe(true);
+
+    expect(counterpart?.selected).toBe(false);
+    expect(counterpart?.queueItemId).toBeUndefined();
+    expect(counterpart?.[SHUFFLED_MARKER_KEY]).toBe(true);
+  });
+
+  it('shuffleStoreUpcomingTracks blends extraRemoteItems (#26..#N) and falls back cleanly on single-item reducers', () => {
     const queueState: RawYtmQueueState = {
       playlistId: 'PL_SINGLE',
       selectedItemIndex: 0,
@@ -145,9 +201,14 @@ describe('True Randomization (v0.1.3)', () => {
           },
         },
         { playlistPanelVideoRenderer: { videoId: 'B' } },
-        { playlistPanelVideoRenderer: { videoId: 'C' } },
       ],
     };
+
+    const remoteItems: RawQueueItem[] = [
+      { playlistPanelVideoRenderer: { videoId: 'REMOTE_48' } },
+      { playlistPanelVideoRenderer: { videoId: 'REMOTE_92' } },
+      { playlistPanelVideoRenderer: { videoId: 'A' } }, // duplicate of loaded track ignored
+    ];
 
     const store: YtmReduxStore = {
       getState: () => ({ queue: queueState }),
@@ -157,25 +218,29 @@ describe('True Randomization (v0.1.3)', () => {
           queueState.items!.splice(action.payload as number, 1);
         } else if (action.type === 'ADD_ITEMS') {
           const p = action.payload as { index: number; items: RawQueueItem[] };
-          // Simulate reducer that ignores multi-item batches
           if (p.items.length !== 1) return;
           queueState.items!.splice(p.index, 0, p.items[0]!);
         }
       },
     };
 
-    const ok = shuffleStoreUpcomingTracks(store);
+    const ok = shuffleStoreUpcomingTracks(
+      store,
+      undefined,
+      undefined,
+      remoteItems
+    );
     expect(ok).toBe(true);
 
     const ids = queueState.items!.map(
       (it) => it.playlistPanelVideoRenderer?.videoId
     );
     expect(ids[0]).toBe('CUR');
-    expect(ids.slice(1).sort()).toEqual(['A', 'B', 'C']);
+    expect(ids.slice(1).sort()).toEqual(['A', 'B', 'REMOTE_48', 'REMOTE_92']);
     expect(ids).not.toContain('OLD_REC');
   });
 
-  it('shuffleStoreUpcomingTracks avoids recently used start tracks at index 1', () => {
+  it('shuffleStoreUpcomingTracks avoids recently used start tracks at index 1 even when only one un-avoided track remains', () => {
     const queueState: RawYtmQueueState = {
       playlistId: 'PL_AVOID',
       selectedItemIndex: 0,
@@ -198,13 +263,66 @@ describe('True Randomization (v0.1.3)', () => {
       },
     };
 
-    // Avoid T1, T2, T3 -> index 1 MUST be T4!
-    const ok = shuffleStoreUpcomingTracks(
-      store,
-      undefined,
-      new Set(['T1', 'T2', 'T3'])
+    for (let run = 0; run < 15; run++) {
+      const ok = shuffleStoreUpcomingTracks(
+        store,
+        undefined,
+        new Set(['T1', 'T2', 'T3'])
+      );
+      expect(ok).toBe(true);
+      expect(queueState.items![1]?.playlistPanelVideoRenderer?.videoId).toBe(
+        'T4'
+      );
+    }
+  });
+
+  it('relocateStoreTrackToRandomUpcomingSlot moves skipped Track #0 behind active starter so starter sits at Row #0', () => {
+    const queueState: RawYtmQueueState = {
+      playlistId: 'PL_HOP',
+      selectedItemIndex: 1,
+      nextQueueItemId: 20,
+      items: [
+        { playlistPanelVideoRenderer: { videoId: 'TRACK_0', selected: false } },
+        {
+          playlistPanelVideoRenderer: {
+            videoId: 'CHOSEN_START',
+            selected: true,
+          },
+        },
+        { playlistPanelVideoRenderer: { videoId: 'NEXT_2', selected: false } },
+        { playlistPanelVideoRenderer: { videoId: 'NEXT_3', selected: false } },
+        { playlistPanelVideoRenderer: { videoId: 'NEXT_4', selected: false } },
+      ],
+    };
+
+    const store: YtmReduxStore = {
+      getState: () => ({ queue: queueState }),
+      subscribe: () => () => {},
+      dispatch(action) {
+        if (action.type === 'REMOVE_ITEM') {
+          const rmIdx = action.payload as number;
+          queueState.items!.splice(rmIdx, 1);
+          if (
+            typeof queueState.selectedItemIndex === 'number' &&
+            rmIdx < queueState.selectedItemIndex
+          ) {
+            queueState.selectedItemIndex--;
+          }
+        } else if (action.type === 'ADD_ITEMS') {
+          const p = action.payload as { index: number; items: RawQueueItem[] };
+          queueState.items!.splice(p.index, 0, ...p.items);
+        }
+      },
+    };
+
+    const relocated = relocateStoreTrackToRandomUpcomingSlot(store, 0, () => 0.5);
+    expect(relocated).toBe(true);
+    const ids = queueState.items!.map(
+      (it) => it.playlistPanelVideoRenderer?.videoId
     );
-    expect(ok).toBe(true);
-    expect(queueState.items![1]?.playlistPanelVideoRenderer?.videoId).toBe('T4');
+    expect(ids[0]).toBe('CHOSEN_START');
+    expect(ids[1]).toBe('NEXT_2');
+    expect(ids.slice(2)).toContain('TRACK_0');
+    expect(ids).toHaveLength(5);
   });
 });

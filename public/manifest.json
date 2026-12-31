@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "YTM Smart Shuffle",
-  "version": "0.2.0",
-  "description": "Spotify-style Smart Shuffle for YouTube Music — discover new songs while shuffling your playlists.",
+  "version": "0.3.0",
+  "description": "Spotify-style Smart Shuffle for YouTube Music — true random playback while discovering personalized song recommendations.",
   "permissions": ["storage"],
   "host_permissions": ["https://music.youtube.com/*"],
   "icons": {

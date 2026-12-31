@@ -58,6 +58,19 @@ export class YtmAudioFader {
     }
   }
 
+  /**
+   * Coordinates smoothly when transition mute releases onto a newly selected
+   * randomized starting track so unmuting never produces an abrupt loudness pop.
+   */
+  notifyTransitionUnmute(): void {
+    if (!this.enabled) return;
+    this.tryAttachVideo();
+    if (!this.video) return;
+    this.resumeStartedAtMs = performance.now();
+    this.applyCurrentFrameGain();
+    this.startLoop();
+  }
+
   private tryAttachVideo(): void {
     const liveVideo = document.querySelector('video');
     if (!liveVideo || liveVideo === this.video) return;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   INSERTED_MARKER_KEY,
+  computeLiveQueueFingerprint,
   computeOriginalQueueSignature,
   extractOriginalVideoIds,
   parseQueueSnapshot,
@@ -9,9 +10,8 @@ import {
 } from '../../src/core/playlist-adapter';
 
 describe('PlaylistAdapter', () => {
-  it('unwraps both playlistPanelVideoRenderer and playlistPanelVideoWrapperRenderer', () => {
+  it('unwraps both playlistPanelVideoRenderer and playlistPanelVideoWrapperRenderer (including counterpart selection & rawIndex)', () => {
     const raw: RawYtmQueueState = {
-      selectedItemIndex: 1,
       shuffleEnabled: true,
       isGenerating: false,
       items: [
@@ -24,6 +24,7 @@ describe('PlaylistAdapter', () => {
             navigationEndpoint: { watchEndpoint: { playlistId: 'PL_MAIN' } },
           },
         },
+        {}, // Non-track continuation/automix placeholder row
         {
           playlistPanelVideoWrapperRenderer: {
             primaryRenderer: {
@@ -31,9 +32,19 @@ describe('PlaylistAdapter', () => {
                 videoId: 'V2',
                 title: { runs: [{ text: 'Song 2' }] },
                 longBylineText: { runs: [{ text: 'Artist 2' }] },
-                selected: true,
+                selected: false,
               },
             },
+            counterpart: [
+              {
+                counterpartRenderer: {
+                  playlistPanelVideoRenderer: {
+                    videoId: 'V2_MV',
+                    selected: true,
+                  },
+                },
+              },
+            ],
           },
         },
         {
@@ -49,7 +60,9 @@ describe('PlaylistAdapter', () => {
 
     const snap = parseQueueSnapshot(raw);
     expect(snap.playlistId).toBe('PL_MAIN');
+    // Index in filtered snapshot is 1, while rawIndex in Redux store is 2!
     expect(snap.currentIndex).toBe(1);
+    expect(snap.items[1]?.rawIndex).toBe(2);
     expect(snap.shuffleEnabled).toBe(true);
     expect(snap.items).toHaveLength(3);
     expect(snap.items[0]?.title).toBe('Song 1');
@@ -59,7 +72,7 @@ describe('PlaylistAdapter', () => {
     expect(Array.from(extractOriginalVideoIds(snap))).toEqual(['V1', 'V2']);
   });
 
-  it('keeps original queue signature stable when inserting recommendations, but changes on native shuffle', () => {
+  it('keeps original queue signature stable when inserting recommendations, while computeLiveQueueFingerprint tracks exact upcoming mutations', () => {
     const baseRaw: RawYtmQueueState = {
       playlistId: 'PL_1',
       items: [
@@ -91,16 +104,19 @@ describe('PlaylistAdapter', () => {
       ],
     };
 
-    const sigBase = computeOriginalQueueSignature(parseQueueSnapshot(baseRaw));
-    const sigWithRec = computeOriginalQueueSignature(
-      parseQueueSnapshot(withRecRaw)
-    );
-    const sigShuffled = computeOriginalQueueSignature(
-      parseQueueSnapshot(shuffledRaw)
-    );
+    const snapBase = parseQueueSnapshot(baseRaw);
+    const snapWithRec = parseQueueSnapshot(withRecRaw);
+    const snapShuffled = parseQueueSnapshot(shuffledRaw);
+
+    const sigBase = computeOriginalQueueSignature(snapBase);
+    const sigWithRec = computeOriginalQueueSignature(snapWithRec);
+    const sigShuffled = computeOriginalQueueSignature(snapShuffled);
 
     expect(sigWithRec).toBe(sigBase);
     expect(sigShuffled).not.toBe(sigBase);
+    expect(computeLiveQueueFingerprint(snapWithRec)).not.toBe(
+      computeLiveQueueFingerprint(snapBase)
+    );
   });
 
   it('selects unique random representative seeds excluding inserted tracks', () => {

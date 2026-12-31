@@ -14,6 +14,7 @@ export interface RawPlaylistPanelVideoRenderer {
   longBylineText?: RawRunsText;
   shortBylineText?: RawRunsText;
   selected?: boolean;
+  queueItemId?: string | number;
   navigationEndpoint?: {
     watchEndpoint?: {
       playlistId?: string;
@@ -24,12 +25,21 @@ export interface RawPlaylistPanelVideoRenderer {
   [SHUFFLED_MARKER_KEY]?: boolean;
 }
 
+export interface RawCounterpartRenderer {
+  counterpartRenderer?: {
+    playlistPanelVideoRenderer?: RawPlaylistPanelVideoRenderer;
+  };
+}
+
 export interface RawQueueItem {
+  queueItemId?: string | number;
   playlistPanelVideoRenderer?: RawPlaylistPanelVideoRenderer;
   playlistPanelVideoWrapperRenderer?: {
+    queueItemId?: string | number;
     primaryRenderer?: {
       playlistPanelVideoRenderer?: RawPlaylistPanelVideoRenderer;
     };
+    counterpart?: RawCounterpartRenderer[];
   };
 }
 
@@ -58,6 +68,40 @@ export function unwrapQueueRenderer(
   );
 }
 
+/**
+ * Invokes `visitor` on all nested `playlistPanelVideoRenderer` instances inside
+ * a queue item (both `primaryRenderer` and all Audio/Video `counterpart` entries).
+ */
+export function forEachQueueRenderer(
+  item: RawQueueItem | null | undefined,
+  visitor: (renderer: RawPlaylistPanelVideoRenderer) => void
+): void {
+  if (!item || typeof item !== 'object') return;
+  if (item.playlistPanelVideoRenderer) {
+    visitor(item.playlistPanelVideoRenderer);
+  }
+  const wrapper = item.playlistPanelVideoWrapperRenderer;
+  if (wrapper?.primaryRenderer?.playlistPanelVideoRenderer) {
+    visitor(wrapper.primaryRenderer.playlistPanelVideoRenderer);
+  }
+  if (Array.isArray(wrapper?.counterpart)) {
+    for (const entry of wrapper.counterpart) {
+      const cp = entry?.counterpartRenderer?.playlistPanelVideoRenderer;
+      if (cp) visitor(cp);
+    }
+  }
+}
+
+export function isRawQueueItemSelected(
+  item: RawQueueItem | null | undefined
+): boolean {
+  let selected = false;
+  forEachQueueRenderer(item, (r) => {
+    if (r.selected) selected = true;
+  });
+  return selected;
+}
+
 export function readRunsText(field: RawRunsText | undefined): string {
   if (!field?.runs || !Array.isArray(field.runs)) return '';
   return field.runs.map((r) => r.text ?? '').join('').trim();
@@ -79,7 +123,8 @@ export function parseQueueSnapshot(
     rawQueue?.playlistId ?? rawQueue?.header?.playlistId ?? null;
 
   for (let i = 0; i < rawItems.length; i++) {
-    const renderer = unwrapQueueRenderer(rawItems[i]);
+    const rawItem = rawItems[i];
+    const renderer = unwrapQueueRenderer(rawItem);
     if (!renderer?.videoId) continue;
 
     const itemPlaylistId =
@@ -92,15 +137,17 @@ export function parseQueueSnapshot(
       detectedPlaylistId = itemPlaylistId;
     }
 
-    const selected = Boolean(renderer.selected);
+    const selected = isRawQueueItemSelected(rawItem);
+    const snapshotIndex = items.length;
     if (selected && selectedFromItems === -1) {
-      selectedFromItems = items.length;
+      selectedFromItems = snapshotIndex;
     }
 
     const isExtensionInserted = Boolean(renderer[INSERTED_MARKER_KEY]);
 
     items.push({
-      index: i,
+      index: snapshotIndex,
+      rawIndex: i,
       videoId: renderer.videoId,
       title: readRunsText(renderer.title),
       artist:
@@ -114,16 +161,22 @@ export function parseQueueSnapshot(
 
   // Prefer the item explicitly marked `selected: true` because YTM's top-level
   // `selectedItemIndex` can remain stale from the previous playlist on sidebar
-  // Play switches. Fall back to `selectedItemIndex` only if no item is marked.
+  // Play switches. Fall back to `selectedItemIndex` mapped by rawIndex/bounds.
   let currentIndex = -1;
   if (selectedFromItems >= 0) {
     currentIndex = selectedFromItems;
   } else if (
     typeof rawQueue?.selectedItemIndex === 'number' &&
-    rawQueue.selectedItemIndex >= 0 &&
-    rawQueue.selectedItemIndex < items.length
+    rawQueue.selectedItemIndex >= 0
   ) {
-    currentIndex = rawQueue.selectedItemIndex;
+    const byRaw = items.findIndex(
+      (it) => it.rawIndex === rawQueue.selectedItemIndex
+    );
+    if (byRaw >= 0) {
+      currentIndex = byRaw;
+    } else if (rawQueue.selectedItemIndex < items.length) {
+      currentIndex = rawQueue.selectedItemIndex;
+    }
   }
 
   return {
@@ -155,9 +208,21 @@ export function extractOriginalVideoIds(snapshot: QueueSnapshot): Set<string> {
 export function computeOriginalQueueSignature(snapshot: QueueSnapshot): string {
   const originalIds = snapshot.items
     .filter((t) => !t.isExtensionInserted)
-    .slice(0, 12)
+    .slice(0, 16)
     .map((t) => t.videoId);
   return `${snapshot.playlistId ?? 'none'}::${originalIds.join(',')}`;
+}
+
+/**
+ * Exact upcoming queue fingerprint used to detect any async `/youtubei/v1/next`
+ * queue overwrite while recommendation requests are in flight.
+ */
+export function computeLiveQueueFingerprint(snapshot: QueueSnapshot): string {
+  const start = Math.max(0, snapshot.currentIndex);
+  const windowItems = snapshot.items
+    .slice(start, start + 24)
+    .map((t) => `${t.videoId}:${t.isExtensionInserted ? 'R' : 'O'}`);
+  return `${snapshot.playlistId ?? 'none'}@${snapshot.currentIndex}/${snapshot.items.length}::${windowItems.join(',')}`;
 }
 
 /**

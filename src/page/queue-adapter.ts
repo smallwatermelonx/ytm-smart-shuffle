@@ -1,12 +1,15 @@
 import {
   INSERTED_MARKER_KEY,
   SHUFFLED_MARKER_KEY,
+  forEachQueueRenderer,
   parseQueueSnapshot,
+  readRunsText,
   unwrapQueueRenderer,
   type RawQueueItem,
   type RawYtmQueueState,
 } from '../core/playlist-adapter';
-import { fisherYatesShuffle } from '../core/random';
+import { cryptoRandom } from '../core/random';
+import { orderSpotifyTrueShuffle } from '../core/true-shuffle';
 import type { QueueSnapshot } from '../core/types';
 import { fetchQueueItemPayload } from './innertube';
 
@@ -16,42 +19,51 @@ export interface YtmReduxStore {
   subscribe(listener: () => void): () => void;
 }
 
-function cloneQueueItemForReinsert(item: RawQueueItem): RawQueueItem {
+export function cloneQueueItemForReinsert(item: RawQueueItem): RawQueueItem {
   let cloned: RawQueueItem;
   try {
     cloned = JSON.parse(JSON.stringify(item)) as RawQueueItem;
   } catch {
     cloned = item;
   }
-  const renderer = unwrapQueueRenderer(cloned) as
-    | (Record<string, unknown> & { selected?: boolean })
-    | null;
-  if (renderer) {
+  delete cloned.queueItemId;
+  if (cloned.playlistPanelVideoWrapperRenderer) {
+    delete cloned.playlistPanelVideoWrapperRenderer.queueItemId;
+  }
+  forEachQueueRenderer(cloned, (renderer) => {
     renderer.selected = false;
     renderer[SHUFFLED_MARKER_KEY] = true;
-    delete renderer['queueItemId'];
-  }
+    delete renderer.queueItemId;
+  });
   return cloned;
+}
+
+function getRawItemArtist(item: RawQueueItem): string {
+  const r = unwrapQueueRenderer(item);
+  if (!r) return '';
+  return readRunsText(r.shortBylineText) || readRunsText(r.longBylineText);
 }
 
 /**
  * Returns true if the live queue has at least 2 upcoming original tracks
- * (`index > currentIndex`) that have NOT yet been stamped by our Fisher-Yates
- * shuffle pass. This catches F5 reloads, sidebar Play clicks, playlist switches,
- * async YTM queue overwrites, and newly loaded continuation pages reliably.
+ * (`index > currentIndex`) that have NOT yet been stamped by our shuffle pass.
+ * Catches F5 reloads, playlist Play/Shuffle clicks, playlist switches,
+ * delayed `/youtubei/v1/next` overwrites, and newly loaded continuation pages.
  */
 export function hasUnshuffledUpcomingInQueue(
   rawQueue: RawYtmQueueState | null | undefined
 ): boolean {
   const rawItems = Array.isArray(rawQueue?.items) ? rawQueue.items : [];
   const snapshot = parseQueueSnapshot(rawQueue);
-  const currentIndex = snapshot.currentIndex;
-  if (currentIndex < 0 || rawItems.length <= currentIndex + 2) {
+  if (snapshot.currentIndex < 0) return false;
+  const rawCurrentIndex =
+    snapshot.items[snapshot.currentIndex]?.rawIndex ?? snapshot.currentIndex;
+  if (rawItems.length <= rawCurrentIndex + 2) {
     return false;
   }
 
   let unshuffledCount = 0;
-  for (let i = currentIndex + 1; i < rawItems.length; i++) {
+  for (let i = rawCurrentIndex + 1; i < rawItems.length; i++) {
     const renderer = unwrapQueueRenderer(rawItems[i]);
     if (!renderer?.videoId || renderer[INSERTED_MARKER_KEY]) continue;
     if (!renderer[SHUFFLED_MARKER_KEY]) {
@@ -62,91 +74,36 @@ export function hasUnshuffledUpcomingInQueue(
   return false;
 }
 
-/**
- * Applies a true client-side Fisher-Yates shuffle to all upcoming original
- * tracks (`index > currentIndex`) in-place without touching or interrupting
- * the currently playing track. Deep-clones items and strips stale `queueItemId`
- * so Polymer's dom-repeat and YTM's Redux store cleanly re-render the new order.
- */
-export function shuffleStoreUpcomingTracks(
+function replaceQueueTailAtomically(
   store: YtmReduxStore,
-  rng?: () => number,
-  avoidFirstVideoIds?: ReadonlySet<string>
-): boolean {
-  const rawQueue = store.getState()?.queue;
-  const rawItems = Array.isArray(rawQueue?.items) ? rawQueue.items : [];
-  const snapshot = parseQueueSnapshot(rawQueue);
-  const currentIndex = snapshot.currentIndex;
-
-  if (currentIndex < 0 || rawItems.length <= currentIndex + 2) {
-    return false;
-  }
-
-  const upcomingOriginals: RawQueueItem[] = [];
-  for (let i = currentIndex + 1; i < rawItems.length; i++) {
-    const rawItem = rawItems[i];
-    if (!rawItem) continue;
-    const renderer = unwrapQueueRenderer(rawItem);
-    if (!renderer?.videoId || renderer[INSERTED_MARKER_KEY]) continue;
-    upcomingOriginals.push(rawItem);
-  }
-
-  if (upcomingOriginals.length < 2) {
-    return false;
-  }
-
-  let shuffled = fisherYatesShuffle(upcomingOriginals, rng);
-  const sameOrder = shuffled.every((item, idx) => item === upcomingOriginals[idx]);
-  if (sameOrder && shuffled.length >= 2) {
-    shuffled = [...shuffled.slice(1), shuffled[0]!];
-  }
-
-  // Ensure the first upcoming track avoids recently used start tracks for this playlist
-  if (avoidFirstVideoIds && avoidFirstVideoIds.size > 0 && shuffled.length > 1) {
-    const firstVid = unwrapQueueRenderer(shuffled[0])?.videoId;
-    if (firstVid && avoidFirstVideoIds.has(firstVid)) {
-      const altIdx = shuffled.findIndex((item) => {
-        const vid = unwrapQueueRenderer(item)?.videoId;
-        return Boolean(vid) && !avoidFirstVideoIds.has(vid!);
-      });
-      if (altIdx > 0) {
-        const tmp = shuffled[0]!;
-        shuffled[0] = shuffled[altIdx]!;
-        shuffled[altIdx] = tmp;
-      }
-    }
-  }
-
-  const clonedItems = shuffled.map(cloneQueueItemForReinsert);
-  const expectedLength = currentIndex + 1 + clonedItems.length;
-
-  for (let i = rawItems.length - 1; i > currentIndex; i--) {
-    store.dispatch({
-      type: 'REMOVE_ITEM',
-      payload: i,
-    });
-  }
-
+  insertStartIndex: number,
+  oldTailCount: number,
+  clonedItems: RawQueueItem[]
+): void {
+  const baseCountBeforeInsert = insertStartIndex + oldTailCount;
   const freshQueue = store.getState()?.queue;
+
+  // Insert newly shuffled items FIRST before trimming old tail items so queue
+  // length never drops to 1 (avoiding disabling `.next-button` or triggering
+  // YouTube Music's near-end continuation / automix loader).
   store.dispatch({
     type: 'ADD_ITEMS',
     payload: {
       nextQueueItemId: freshQueue?.nextQueueItemId,
-      index: currentIndex + 1,
+      index: insertStartIndex,
       items: clonedItems,
       shuffleEnabled: false,
       shouldAssignIds: true,
     },
   });
 
-  // Fallback: if YTM's reducer did not accept multi-item ADD_ITEMS, insert one by one
-  const afterLength = store.getState()?.queue?.items?.length ?? 0;
-  if (afterLength < expectedLength) {
-    for (let i = afterLength - 1; i > currentIndex; i--) {
-      store.dispatch({
-        type: 'REMOVE_ITEM',
-        payload: i,
-      });
+  let afterAddLength = store.getState()?.queue?.items?.length ?? 0;
+  const expectedAfterBulkAdd = baseCountBeforeInsert + clonedItems.length;
+
+  if (afterAddLength < expectedAfterBulkAdd) {
+    // Clean up any partial bulk insertion before falling back to 1-by-1 ADD_ITEMS
+    for (let i = afterAddLength - 1; i >= baseCountBeforeInsert; i--) {
+      store.dispatch({ type: 'REMOVE_ITEM', payload: i });
     }
     for (let idx = 0; idx < clonedItems.length; idx++) {
       const q = store.getState()?.queue;
@@ -154,15 +111,157 @@ export function shuffleStoreUpcomingTracks(
         type: 'ADD_ITEMS',
         payload: {
           nextQueueItemId: q?.nextQueueItemId,
-          index: currentIndex + 1 + idx,
+          index: insertStartIndex + idx,
           items: [clonedItems[idx]!],
           shuffleEnabled: false,
           shouldAssignIds: true,
         },
       });
     }
+    afterAddLength = store.getState()?.queue?.items?.length ?? 0;
   }
 
+  // Now safely trim the old unshuffled tail items located after the newly inserted block
+  const newEndIndex = insertStartIndex + clonedItems.length;
+  for (let i = afterAddLength - 1; i >= newEndIndex; i--) {
+    store.dispatch({
+      type: 'REMOVE_ITEM',
+      payload: i,
+    });
+  }
+}
+
+/**
+ * Applies a Spotify-grade client-side shuffle (Web Crypto Fisher-Yates + artist
+ * anti-clustering + leading-slot start-track avoidance + optional remote playlist
+ * track blending) to all upcoming original tracks (`index > currentIndex`) without
+ * interrupting the currently playing track.
+ */
+export function shuffleStoreUpcomingTracks(
+  store: YtmReduxStore,
+  rng?: () => number,
+  avoidFirstVideoIds?: ReadonlySet<string>,
+  extraRemoteItems?: readonly RawQueueItem[],
+  maxUpcomingWindow: number = 45
+): boolean {
+  const rawQueue = store.getState()?.queue;
+  const rawItems = Array.isArray(rawQueue?.items) ? rawQueue.items : [];
+  const snapshot = parseQueueSnapshot(rawQueue);
+  if (snapshot.currentIndex < 0) return false;
+
+  const currentTrack = snapshot.items[snapshot.currentIndex];
+  const rawCurrentIndex = currentTrack?.rawIndex ?? snapshot.currentIndex;
+  const currentVideoId = currentTrack?.videoId ?? '';
+
+  if (
+    rawItems.length <= rawCurrentIndex + 2 &&
+    (!extraRemoteItems || extraRemoteItems.length === 0)
+  ) {
+    return false;
+  }
+
+  const seenVideoIds = new Set<string>();
+  if (currentVideoId) seenVideoIds.add(currentVideoId);
+  for (let i = 0; i <= rawCurrentIndex && i < rawItems.length; i++) {
+    const vid = unwrapQueueRenderer(rawItems[i])?.videoId;
+    if (vid) seenVideoIds.add(vid);
+  }
+
+  const upcomingOriginals: RawQueueItem[] = [];
+  for (let i = rawCurrentIndex + 1; i < rawItems.length; i++) {
+    const rawItem = rawItems[i];
+    if (!rawItem) continue;
+    const renderer = unwrapQueueRenderer(rawItem);
+    if (!renderer?.videoId || renderer[INSERTED_MARKER_KEY]) continue;
+    upcomingOriginals.push(rawItem);
+    seenVideoIds.add(renderer.videoId);
+  }
+
+  if (extraRemoteItems && extraRemoteItems.length > 0) {
+    for (const remoteItem of extraRemoteItems) {
+      const vid = unwrapQueueRenderer(remoteItem)?.videoId;
+      if (!vid || seenVideoIds.has(vid)) continue;
+      seenVideoIds.add(vid);
+      upcomingOriginals.push(remoteItem);
+    }
+  }
+
+  if (upcomingOriginals.length < 2) {
+    return false;
+  }
+
+  const ordered = orderSpotifyTrueShuffle(upcomingOriginals, {
+    rng,
+    avoidLeadingIds: avoidFirstVideoIds,
+    getId: (it) => unwrapQueueRenderer(it)?.videoId ?? '',
+    getArtist: getRawItemArtist,
+  });
+
+  const bounded =
+    maxUpcomingWindow > 0 && ordered.length > maxUpcomingWindow
+      ? ordered.slice(0, maxUpcomingWindow)
+      : ordered;
+
+  const clonedItems = bounded.map(cloneQueueItemForReinsert);
+  const insertStartIndex = rawCurrentIndex + 1;
+  const oldTailCount = Math.max(0, rawItems.length - insertStartIndex);
+
+  replaceQueueTailAtomically(
+    store,
+    insertStartIndex,
+    oldTailCount,
+    clonedItems
+  );
+  return true;
+}
+
+/**
+ * Relocates a previously skipped track (e.g. Track #0 at `fromRawIndex = 0` after
+ * playback has moved to `currentIndex >= 1`) to a random future slot in the queue
+ * so the randomized starter track sits cleanly at visual Row #0.
+ */
+export function relocateStoreTrackToRandomUpcomingSlot(
+  store: YtmReduxStore,
+  fromRawIndex: number,
+  rng: () => number = cryptoRandom
+): boolean {
+  const rawQueue = store.getState()?.queue;
+  const rawItems = Array.isArray(rawQueue?.items) ? rawQueue.items : [];
+  const snapshot = parseQueueSnapshot(rawQueue);
+  if (snapshot.currentIndex <= 0) return false;
+
+  const rawCurrentIndex =
+    snapshot.items[snapshot.currentIndex]?.rawIndex ?? snapshot.currentIndex;
+  if (
+    fromRawIndex < 0 ||
+    fromRawIndex >= rawCurrentIndex ||
+    fromRawIndex >= rawItems.length
+  ) {
+    return false;
+  }
+
+  const targetItem = rawItems[fromRawIndex];
+  if (!targetItem || !unwrapQueueRenderer(targetItem)?.videoId) return false;
+
+  const cloned = cloneQueueItemForReinsert(targetItem);
+  const minInsert = Math.min(rawItems.length, rawCurrentIndex + 2);
+  const span = Math.max(1, rawItems.length - minInsert + 1);
+  const insertAt = minInsert + Math.floor(rng() * span);
+
+  store.dispatch({
+    type: 'ADD_ITEMS',
+    payload: {
+      nextQueueItemId: rawQueue?.nextQueueItemId,
+      index: insertAt,
+      items: [cloned],
+      shuffleEnabled: false,
+      shouldAssignIds: true,
+    },
+  });
+  store.dispatch({
+    type: 'REMOVE_ITEM',
+    payload: fromRawIndex,
+  });
   return true;
 }
 
@@ -171,8 +270,21 @@ interface YtmQueueController {
   shuffle?: () => void;
 }
 
-interface YtmHostElement extends HTMLElement {
+interface YtmPlayerBarElement extends HTMLElement {
   queue?: YtmQueueController;
+  playerApi?: {
+    nextVideo?: () => void;
+  };
+}
+
+interface YtmMoviePlayerElement extends HTMLElement {
+  nextVideo?: () => void;
+}
+
+interface QueueDomRowElement extends HTMLElement {
+  data?: {
+    videoId?: string;
+  };
 }
 
 export class YtmQueueAdapter {
@@ -183,14 +295,18 @@ export class YtmQueueAdapter {
   private transitionMuteTimer: number | null = null;
 
   private getQueueController(): YtmQueueController | null {
-    const app = document.querySelector('ytmusic-app') as YtmHostElement | null;
+    const app = document.querySelector(
+      'ytmusic-app'
+    ) as YtmPlayerBarElement | null;
     if (app?.queue?.store) return app.queue;
     const queueEl = document.querySelector(
       'ytmusic-player-queue'
-    ) as YtmHostElement | null;
+    ) as YtmPlayerBarElement | null;
     if (queueEl?.queue?.store) return queueEl.queue;
     const barEl = (document.querySelector('ytmusic-player-bar') ??
-      document.querySelector('ytmusic-miniplayer')) as YtmHostElement | null;
+      document.querySelector('ytmusic-miniplayer')) as
+      | YtmPlayerBarElement
+      | null;
     if (barEl?.queue?.store) return barEl.queue;
     return null;
   }
@@ -209,6 +325,11 @@ export class YtmQueueAdapter {
 
   isReady(): boolean {
     return this.getStore() !== null;
+  }
+
+  getRawItemsRef(): RawQueueItem[] | null {
+    const items = this.getStore()?.getState()?.queue?.items;
+    return Array.isArray(items) ? items : null;
   }
 
   getSnapshot(): QueueSnapshot {
@@ -268,8 +389,11 @@ export class YtmQueueAdapter {
     const renderer = unwrapQueueRenderer(rawItem);
     if (!renderer) return false;
 
-    renderer.selected = false;
-    renderer[INSERTED_MARKER_KEY] = true;
+    forEachQueueRenderer(rawItem, (r) => {
+      r.selected = false;
+      r[INSERTED_MARKER_KEY] = true;
+      delete r.queueItemId;
+    });
 
     const liveStore = this.getStore();
     if (!liveStore || shouldAbort?.()) return false;
@@ -296,12 +420,14 @@ export class YtmQueueAdapter {
   removeTrack(index: number): boolean {
     const store = this.getStore();
     if (!store) return false;
+    const snapshot = this.getSnapshot();
+    const rawIdx = snapshot.items[index]?.rawIndex ?? index;
     const items = store.getState()?.queue?.items ?? [];
-    if (index < 0 || index >= items.length) return false;
+    if (rawIdx < 0 || rawIdx >= items.length) return false;
 
     store.dispatch({
       type: 'REMOVE_ITEM',
-      payload: index,
+      payload: rawIdx,
     });
     return true;
   }
@@ -312,18 +438,18 @@ export class YtmQueueAdapter {
     return hasUnshuffledUpcomingInQueue(store.getState()?.queue);
   }
 
+  isPlaybackPaused(): boolean {
+    const video = document.querySelector('video');
+    return video ? video.paused : true;
+  }
+
   getPlaybackCurrentTime(): number {
     const video = document.querySelector('video');
     const t = video?.currentTime;
     return typeof t === 'number' && Number.isFinite(t) ? t : 0;
   }
 
-  /**
-   * Temporarily mutes the `<video>` element during a playlist-start shuffle
-   * hop so the user never hears a jarring snippet of track #0 before the
-   * randomized track begins. Guaranteed to auto-restore after `failsafeMs`.
-   */
-  beginTransitionMute(failsafeMs: number = 2200): void {
+  beginTransitionMute(failsafeMs: number = 2500): void {
     const video = document.querySelector('video');
     if (!video) return;
     if (!this.transitionMuteActive) {
@@ -352,26 +478,104 @@ export class YtmQueueAdapter {
     }
   }
 
-  advanceToNextTrack(): boolean {
+  /**
+   * Advances playback to the newly shuffled next track (`targetVideoId`) using
+   * three prioritized strategies:
+   * 1) Direct YouTube player API (`playerBar.playerApi.nextVideo()` / `#movie_player.nextVideo()`);
+   * 2) Shadow-DOM-piercing `.next-button` inner `<button>` click (skipping disabled states);
+   * 3) Direct `<ytmusic-player-queue-item>` play button activation for `targetVideoId`.
+   */
+  advanceToNextTrack(targetVideoId?: string): boolean {
+    const bar = document.querySelector(
+      'ytmusic-player-bar'
+    ) as YtmPlayerBarElement | null;
+    if (typeof bar?.playerApi?.nextVideo === 'function') {
+      try {
+        bar.playerApi.nextVideo();
+        return true;
+      } catch {
+        // Fall through to DOM/movie_player fallback
+      }
+    }
+
+    const moviePlayer = document.getElementById(
+      'movie_player'
+    ) as YtmMoviePlayerElement | null;
+    if (typeof moviePlayer?.nextVideo === 'function') {
+      try {
+        moviePlayer.nextVideo();
+        return true;
+      } catch {
+        // Fall through to button click fallback
+      }
+    }
+
     const nextHost = document.querySelector<HTMLElement>(
       'ytmusic-player-bar .next-button, ytmusic-miniplayer .next-button'
     );
-    if (!nextHost) return false;
-    const innerBtn = nextHost.querySelector<HTMLElement>('button') ?? nextHost;
-    innerBtn.click();
-    return true;
+    if (nextHost && !nextHost.hasAttribute('disabled')) {
+      const shadowBtn =
+        nextHost.shadowRoot?.querySelector<HTMLElement>('button') ?? null;
+      const lightBtn = nextHost.querySelector<HTMLElement>('button');
+      const btn = shadowBtn ?? lightBtn ?? nextHost;
+      if (
+        !btn.hasAttribute('disabled') &&
+        btn.getAttribute('aria-disabled') !== 'true'
+      ) {
+        btn.click();
+        return true;
+      }
+    }
+
+    if (targetVideoId) {
+      const rows = document.querySelectorAll<QueueDomRowElement>(
+        'ytmusic-player-queue-item'
+      );
+      for (const row of Array.from(rows)) {
+        if (row.data?.videoId === targetVideoId) {
+          const playBtn = row.querySelector<HTMLElement>(
+            'ytmusic-play-button-renderer'
+          );
+          if (playBtn) {
+            playBtn.click();
+            return true;
+          }
+        }
+      }
+    }
+
+    return false;
+  }
+
+  relocateSkippedFirstTrack(fromRawIndex: number = 0): boolean {
+    const store = this.getStore();
+    if (!store) return false;
+    this.isBatchMutating = true;
+    try {
+      return relocateStoreTrackToRandomUpcomingSlot(store, fromRawIndex);
+    } finally {
+      this.isBatchMutating = false;
+    }
   }
 
   shuffleUpcomingOriginalTracks(
     rng?: () => number,
-    avoidFirstVideoIds?: ReadonlySet<string>
+    avoidFirstVideoIds?: ReadonlySet<string>,
+    extraRemoteItems?: readonly RawQueueItem[],
+    maxUpcomingWindow?: number
   ): boolean {
     const store = this.getStore();
     if (!store) return false;
 
     this.isBatchMutating = true;
     try {
-      return shuffleStoreUpcomingTracks(store, rng, avoidFirstVideoIds);
+      return shuffleStoreUpcomingTracks(
+        store,
+        rng,
+        avoidFirstVideoIds,
+        extraRemoteItems,
+        maxUpcomingWindow
+      );
     } finally {
       this.isBatchMutating = false;
     }
