@@ -223,7 +223,8 @@ export class PlaylistShuffleDeck {
     playlistId: string | null,
     maxCount: number,
     liveQueueIds: ReadonlySet<string>,
-    avoidIds: ReadonlySet<string> = new Set()
+    avoidIds: ReadonlySet<string> = new Set(),
+    commit = true
   ): string[] {
     this.ensurePlaylist(playlistId);
     if (maxCount <= 0 || this.allKnownTrackIds.size === 0) return [];
@@ -258,9 +259,7 @@ export class PlaylistShuffleDeck {
     );
 
     const chosen = [...preferred, ...fallbackAvoided].slice(0, maxCount);
-    for (const id of chosen) {
-      this.drawnInCurrentCycle.add(id);
-    }
+    if (commit) this.markPlayedOrQueued(chosen);
     return chosen;
   }
 }

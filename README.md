@@ -4,11 +4,11 @@
 
 **Spotify-style True Smart Shuffle for YouTube Music** — genuine full-playlist random playback with personalized song recommendations woven into your queue, without modifying your original playlists or likes.
 
-> **Current Release:** `v0.3.0` — Spotify-grade True Smart Shuffle (full-playlist >25-track deck sampling, artist anti-clustering, cross-session start-track rotation, atomic queue replacement, and smooth audio transition fading).
+> **Current build** `v0.3.3`
 
 ## What It Does
 
-When you play or shuffle a playlist on YouTube Music with Smart Shuffle active, YTM Smart Shuffle performs a **true client-side shuffle across your entire playlist** (including songs beyond YouTube Music's initial 25-track DOM window), starts on a genuinely random opening song every time, spaces apart consecutive songs by the same artist, and weaves personalized YouTube Music recommendations into your temporary playback queue at a configurable interval (default: `3:1`).
+Smart Shuffle reorders upcoming tracks and blends batches from the playlist as they become available. A playlist launch can advance once to a randomized starter. Slow responses can delay the switch or leave the original starter in place. Recommendations are inserted every three original tracks by default.
 
 ```text
 True-shuffled playlist queue:  M → C → K → B → H → E
@@ -23,13 +23,13 @@ Smart Shuffle queue:           M → C → K → R1 → B → H → E → R2
 - **Privacy-first:** Scoped strictly to `https://music.youtube.com/*` and `chrome.storage.local`. Zero credential extraction, zero telemetry, zero external uploads.
 - **Lightweight & Open Source:** Pure TypeScript Chrome Manifest V3 extension, MIT licensed.
 
-## Features (`v0.3.0`)
+## Features (`v0.3.3`)
 
 | Feature | Status |
 | --- | --- |
 | 3-state native Shuffle button takeover (Sequential → Shuffle → Smart Shuffle) | Implemented & Verified |
-| Spotify-grade True Shuffle (Web Crypto + artist anti-clustering + full >25-track deck) | Implemented & Verified |
-| Verified random starter song across all playlist Play / Shuffle buttons & menus | Implemented & Verified |
+| Web Crypto shuffle, artist spacing and remote batches | Tested on sample playlists. Equal probability across the entire playlist is unverified. |
+| Random starter on playlist launch | Playlist Play tested. Other entry points need live verification. |
 | Configurable recommendation interval (1–10, default `3:1`) + one-click Reshuffle Now | Implemented & Verified |
 | Distinct visual badge (`✦ Smart` / `✦ 推荐`) for recommended tracks | Implemented & Verified |
 | Optional smooth track transition audio fade (1–8s) | Implemented & Verified |

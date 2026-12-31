@@ -1,6 +1,6 @@
 {
   "name": "ytm-smart-shuffle",
-  "version": "0.3.0",
+  "version": "0.3.3",
   "private": true,
   "description": "Spotify-style Smart Shuffle for YouTube Music — true random playback while discovering personalized song recommendations.",
   "license": "MIT",

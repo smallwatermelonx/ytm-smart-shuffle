@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { SmartShuffleController } from '../../src/page/controller';
 import {
   INSERTED_MARKER_KEY,
   computeLiveQueueFingerprint,
@@ -307,6 +308,59 @@ describe('Synthetic End-to-End Scenarios (M3 Tier 2)', () => {
       'X3',
       'X4',
     ]);
+  });
+
+  it('sends one next command even when the player takes 500ms to acknowledge it', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', { setTimeout, clearTimeout, location: { origin: 'https://music.youtube.com' }, postMessage: vi.fn() });
+    try {
+      const controller = new SmartShuffleController();
+      const queue = controller['queueAdapter'];
+      const harness = new SyntheticQueueHarness('PL_START', ['a', 'b', 'c']);
+      controller['settings'].enabled = true;
+      vi.spyOn(queue, 'beginTransitionMute').mockImplementation(() => {});
+      vi.spyOn(queue, 'getRawItemsRef').mockReturnValue(null);
+      vi.spyOn(queue, 'getSnapshot').mockImplementation(() => harness.snapshot());
+      vi.spyOn(queue, 'hasUnshuffledUpcomingTracks').mockReturnValue(false);
+      const next = vi.spyOn(queue, 'advanceToNextTrack').mockReturnValue(true);
+      const relocate = vi.spyOn(queue, 'relocateSkippedFirstTrack').mockReturnValue(true);
+      vi.spyOn(queue, 'releaseTransitionMute').mockImplementation(() => {});
+      vi.spyOn(controller['audioFader'], 'notifyTransitionUnmute').mockImplementation(() => {});
+      vi.spyOn(controller as any, 'scheduleReconcile').mockImplementation(() => {});
+      expect(controller['shouldRandomizeFirstTrack']()).toBe(false);
+      controller['beginPlaylistLaunchSession']();
+      controller['startVerifiedFirstTrackJump']('PL_START', 0, 'a', 'b', 'c');
+      vi.advanceTimersByTime(500);
+      harness.state.items = [
+        makeRawItem('a', 'PL_START'),
+        makeRawItem('b', 'PL_START', { selected: true }),
+        makeRawItem('c', 'PL_START'),
+      ];
+      vi.advanceTimersByTime(100);
+      expect(relocate).toHaveBeenCalledTimes(1);
+      // YTM restores the original pair after our first relocation.
+      vi.advanceTimersByTime(700);
+      expect(relocate).toHaveBeenCalledTimes(2);
+      harness.state.items[0] = makeRawItem('other', 'PL_START');
+      vi.advanceTimersByTime(1800);
+      expect(relocate).toHaveBeenCalledTimes(2);
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(controller['shouldRandomizeFirstTrack']()).toBe(false);
+      controller['beginPlaylistLaunchSession']();
+      expect(controller['shouldRandomizeFirstTrack']()).toBe(true);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('retains every original beyond the first 45 when blending a remote batch', () => {
+    const ids = Array.from({length: 70}, (_, i) => 'T' + i);
+    const harness = new SyntheticQueueHarness('PL_LONG', ids);
+    shuffleStoreUpcomingTracks(harness.asStore(), undefined, undefined, [makeRawItem('remote', 'PL_LONG')]);
+    expect(extractOriginalVideoIds(harness.snapshot())).toEqual(new Set([...ids, 'remote']));
+    expect(harness.snapshot().items[0]?.videoId).toBe('T0');
   });
 
   it('prevents sequential 1, 2, 3, [Rec], 4 bug when delayed YTM /next overwrites store mid-recommendation-fetch (Issue #19)', async () => {
