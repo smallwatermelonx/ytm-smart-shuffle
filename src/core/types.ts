@@ -15,6 +15,8 @@ export interface SmartShuffleSettings {
   fadeEnabled: boolean;
   fadeDurationSec: number;
   recentRecommendations: RecentRecommendation[];
+  /** Per-playlist ring buffer of recently started/played track IDs so re-opening a playlist never repeats the same opening tracks. */
+  recentStartsByPlaylist?: Record<string, string[]>;
 }
 
 export const DEFAULT_SETTINGS: SmartShuffleSettings = {
@@ -24,6 +26,7 @@ export const DEFAULT_SETTINGS: SmartShuffleSettings = {
   fadeEnabled: true,
   fadeDurationSec: 3,
   recentRecommendations: [],
+  recentStartsByPlaylist: {},
 };
 
 export const MIN_INTERVAL = 1;
@@ -32,9 +35,13 @@ export const MIN_FADE_DURATION_SEC = 1;
 export const MAX_FADE_DURATION_SEC = 8;
 export const MAX_RECENT_HISTORY = 200;
 export const RECENT_HISTORY_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+export const MAX_TRACKED_PLAYLISTS = 30;
+export const MAX_RECENT_STARTS_PER_PLAYLIST = 24;
 
 export interface QueueTrack {
   index: number;
+  /** Exact index inside `rawQueue.items` for safe Redux `ADD_ITEMS` / `REMOVE_ITEM` dispatch. */
+  rawIndex?: number;
   videoId: string;
   title: string;
   artist: string;
@@ -119,6 +126,13 @@ export type PageToContentMessage =
       channel: typeof BRIDGE_CHANNEL;
       source: 'page';
       type: 'RECORD_RECOMMENDATIONS';
+      videoIds: string[];
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      source: 'page';
+      type: 'RECORD_PLAYLIST_START';
+      playlistKey: string;
       videoIds: string[];
     }
   | {

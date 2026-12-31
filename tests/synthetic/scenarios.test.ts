@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   INSERTED_MARKER_KEY,
+  computeLiveQueueFingerprint,
   extractOriginalVideoIds,
   parseQueueSnapshot,
   selectRepresentativeSeeds,
@@ -17,6 +18,11 @@ import type {
   RecommendationCandidate,
   RecommendationTransport,
 } from '../../src/core/types';
+import {
+  hasUnshuffledUpcomingInQueue,
+  shuffleStoreUpcomingTracks,
+  type YtmReduxStore,
+} from '../../src/page/queue-adapter';
 
 function makeRawItem(
   videoId: string,
@@ -64,6 +70,22 @@ class SyntheticQueueHarness {
       ),
     };
     trackIds.forEach((id) => this.knownPlaylistIds.add(id));
+  }
+
+  asStore(): YtmReduxStore {
+    const state = this.state;
+    return {
+      getState: () => ({ queue: state }),
+      subscribe: () => () => {},
+      dispatch(action) {
+        if (action.type === 'REMOVE_ITEM') {
+          state.items!.splice(action.payload as number, 1);
+        } else if (action.type === 'ADD_ITEMS') {
+          const p = action.payload as { index: number; items: RawQueueItem[] };
+          state.items!.splice(p.index, 0, ...p.items);
+        }
+      },
+    };
   }
 
   snapshot() {
@@ -146,7 +168,6 @@ describe('Synthetic End-to-End Scenarios (M3 Tier 2)', () => {
     };
     const provider = new RecommendationProvider(transport);
 
-    // Small 5-track playlist at interval 3 -> inserts 1 track at index 3
     const small = new SyntheticQueueHarness('PL_SMALL', [
       'A',
       'B',
@@ -166,7 +187,6 @@ describe('Synthetic End-to-End Scenarios (M3 Tier 2)', () => {
       'E',
     ]);
 
-    // Large 300-track playlist -> caps initial insertion to 2 lookahead slots
     const largeIds = Array.from({ length: 300 }, (_, i) => `L${i + 1}`);
     const large = new SyntheticQueueHarness('PL_LARGE', largeIds);
     const largeInserted = await large.reconcile(provider, 3, new Set(), 2);
@@ -191,7 +211,6 @@ describe('Synthetic End-to-End Scenarios (M3 Tier 2)', () => {
       Array.from({ length: 15 }, (_, i) => `S${i + 1}`)
     );
 
-    // Initial reconcile inserts two recommended tracks at index 3 and index 7
     const initialInserted = await harness.reconcile(provider, 3);
     expect(initialInserted).toHaveLength(2);
     const firstRec = initialInserted[0]!;
@@ -199,10 +218,8 @@ describe('Synthetic End-to-End Scenarios (M3 Tier 2)', () => {
     expect(harness.snapshot().items[3]?.videoId).toBe(firstRec);
     expect(harness.snapshot().items[7]?.videoId).toBe(secondRec);
 
-    // Rapidly advance to firstRec (index 3) — currently playing a recommended track
     harness.advanceTo(3);
 
-    // Disabling Smart Shuffle removes secondRec (unplayed) but keeps firstRec (currently playing!)
     const removedCount = harness.disable();
     expect(removedCount).toBe(1);
     expect(harness.snapshot().items[3]?.videoId).toBe(firstRec);
@@ -210,7 +227,6 @@ describe('Synthetic End-to-End Scenarios (M3 Tier 2)', () => {
       harness.snapshot().items.some((t) => t.videoId === secondRec)
     ).toBe(false);
 
-    // Re-enabling inserts fresh unique candidates (no duplicate firstRec or secondRec)
     const reInserted = await harness.reconcile(provider, 3);
     expect(reInserted.every((id) => id !== firstRec && id !== secondRec)).toBe(
       true
@@ -241,10 +257,8 @@ describe('Synthetic End-to-End Scenarios (M3 Tier 2)', () => {
 
     const initial = await harness.reconcile(provider, 3);
     const removedId = initial[0]!;
-    // User manually removes the first recommended track from index 3
     harness.state.items!.splice(3, 1);
 
-    // Next reconcile sees the 2nd rec is still queued (1 upcoming rec) and fills only 1 new slot
     const afterEdit = await harness.reconcile(provider, 3);
     expect(afterEdit).toHaveLength(1);
     expect(afterEdit[0]).not.toBe(removedId);
@@ -279,7 +293,6 @@ describe('Synthetic End-to-End Scenarios (M3 Tier 2)', () => {
     expect(lmInserted).toHaveLength(1);
     expect(lmInserted[0]).toMatch(/^LMREC_\d+$/);
 
-    // Network failure on another playlist -> zero throws, queue remains intact
     const offlineHarness = new SyntheticQueueHarness('PL_OFFLINE', [
       'X1',
       'X2',
@@ -294,5 +307,55 @@ describe('Synthetic End-to-End Scenarios (M3 Tier 2)', () => {
       'X3',
       'X4',
     ]);
+  });
+
+  it('prevents sequential 1, 2, 3, [Rec], 4 bug when delayed YTM /next overwrites store mid-recommendation-fetch (Issue #19)', async () => {
+    const sequentialIds = ['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8'];
+    const harness = new SyntheticQueueHarness('PL_RACE', sequentialIds);
+    const store = harness.asStore();
+
+    // 1. Initial client-side shuffle stamps upcoming tracks and randomizes order
+    expect(shuffleStoreUpcomingTracks(store)).toBe(true);
+    expect(hasUnshuffledUpcomingInQueue(harness.state)).toBe(false);
+    const preFetchFingerprint = computeLiveQueueFingerprint(harness.snapshot());
+
+    // 2. While awaiting recommendation network call, YTM's delayed /next arrives and resets queue to T1..T8!
+    const provider = new RecommendationProvider({
+      fetchPlaylistRadio: vi.fn().mockImplementation(async () => {
+        harness.state.items = sequentialIds.map((id, i) =>
+          makeRawItem(id, 'PL_RACE', { selected: i === 0 })
+        );
+        return {
+          candidates: makeCandidates('RACE_REC', 6),
+          continuationToken: null,
+        };
+      }),
+      fetchSeedRadio: vi.fn(),
+    });
+
+    await provider.takeCandidates(2, 'PL_RACE', ['T1'], {
+      playlistVideoIds: harness.knownPlaylistIds,
+      queueVideoIds: new Set(sequentialIds),
+      recentHistoryIds: new Set(),
+      sessionInsertedIds: harness.sessionInserted,
+    });
+
+    // 3. Both isStale() guards trip immediately: unshuffled overwrite detected AND live fingerprint changed!
+    const liveSnap = harness.snapshot();
+    const isStale =
+      hasUnshuffledUpcomingInQueue(harness.state) ||
+      computeLiveQueueFingerprint(liveSnap) !== preFetchFingerprint;
+    expect(isStale).toBe(true);
+
+    // 4. Subsequent reconcile re-shuffles the overwritten queue FIRST, then weaves recommendations into shuffled order!
+    expect(shuffleStoreUpcomingTracks(store)).toBe(true);
+    const inserted = await harness.reconcile(provider, 3);
+    expect(inserted).toHaveLength(2);
+
+    const finalOriginals = harness
+      .snapshot()
+      .items.filter((t) => !t.isExtensionInserted)
+      .map((t) => t.videoId);
+    expect(finalOriginals.slice(1)).not.toEqual(sequentialIds.slice(1));
   });
 });

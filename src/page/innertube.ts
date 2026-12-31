@@ -178,16 +178,46 @@ export function createInnertubeTransport(): RecommendationTransport {
 }
 
 /**
- * Fetches a clean playlistPanelVideoRenderer payload for a given videoId
+ * Batch-fetches clean `playlistPanelVideoRenderer` queue payloads for multiple
+ * `videoIds` in bounded chunks via same-origin `/youtubei/v1/music/get_queue`.
+ * Enables pulling tracks 26..1,500+ of large playlists directly into the active queue.
+ */
+export async function fetchQueueItemPayloads(
+  videoIds: readonly string[],
+  chunkSize: number = 20
+): Promise<RawQueueItem[]> {
+  const validIds = videoIds.filter(
+    (id) => typeof id === 'string' && id.length > 0
+  );
+  if (validIds.length === 0) return [];
+
+  const results: RawQueueItem[] = [];
+  const step = Math.max(1, chunkSize);
+
+  for (let offset = 0; offset < validIds.length; offset += step) {
+    const slice = validIds.slice(offset, offset + step);
+    const data = await postInnertube<GetQueueResponse>('music/get_queue', {
+      videoIds: slice,
+    });
+    for (const entry of data.queueDatas ?? []) {
+      if (entry?.content && unwrapQueueRenderer(entry.content)?.videoId) {
+        results.push(entry.content);
+      }
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Fetches a clean playlistPanelVideoRenderer payload for a single videoId
  * so it can be inserted into the live Redux queue via ADD_ITEMS.
  */
 export async function fetchQueueItemPayload(
   videoId: string
 ): Promise<RawQueueItem | null> {
-  const data = await postInnertube<GetQueueResponse>('music/get_queue', {
-    videoIds: [videoId],
-  });
-  return data.queueDatas?.[0]?.content ?? null;
+  const items = await fetchQueueItemPayloads([videoId], 1);
+  return items[0] ?? null;
 }
 
 /**
@@ -254,18 +284,15 @@ export function extractBrowsePlaylistPage(node: unknown): {
 
 /**
  * Hydrates the full list of videoIds belonging to a playlist via same-origin
- * `/youtubei/v1/browse` (bounded to `maxPages` continuations) so large
- * playlists (>25 tracks) do not recommend unloaded tracks already in the playlist.
+ * `/youtubei/v1/browse` (including `LM` Liked Music via `VLLM`, bounded to
+ * `maxPages` continuations) for both full-playlist True Shuffle sampling and
+ * recommendation deduplication.
  */
 export async function fetchPlaylistVideoIds(
   playlistId: string,
-  maxPages: number = 4
+  maxPages: number = 12
 ): Promise<string[]> {
-  if (
-    !playlistId ||
-    playlistId === 'LM' ||
-    playlistId.startsWith('RDAM')
-  ) {
+  if (!playlistId || playlistId.startsWith('RDAM')) {
     return [];
   }
 
