@@ -102,8 +102,8 @@ function replaceQueueTailAtomically(
 
   if (afterAddLength < expectedAfterBulkAdd) {
     // Clean up any partial bulk insertion before falling back to 1-by-1 ADD_ITEMS
-    for (let i = afterAddLength - 1; i >= baseCountBeforeInsert; i--) {
-      store.dispatch({ type: 'REMOVE_ITEM', payload: i });
+    for (let i = afterAddLength - baseCountBeforeInsert; i > 0; i--) {
+      store.dispatch({ type: 'REMOVE_ITEM', payload: insertStartIndex });
     }
     for (let idx = 0; idx < clonedItems.length; idx++) {
       const q = store.getState()?.queue;
@@ -142,7 +142,7 @@ export function shuffleStoreUpcomingTracks(
   rng?: () => number,
   avoidFirstVideoIds?: ReadonlySet<string>,
   extraRemoteItems?: readonly RawQueueItem[],
-  maxUpcomingWindow: number = 45
+  maxUpcomingWindow: number = 0
 ): boolean {
   const rawQueue = store.getState()?.queue;
   const rawItems = Array.isArray(rawQueue?.items) ? rawQueue.items : [];
@@ -186,7 +186,7 @@ export function shuffleStoreUpcomingTracks(
     }
   }
 
-  if (upcomingOriginals.length < 2) {
+  if (upcomingOriginals.length < 2 && !extraRemoteItems?.length) {
     return false;
   }
 

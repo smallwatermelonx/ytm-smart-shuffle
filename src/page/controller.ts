@@ -2,6 +2,7 @@ import {
   computeLiveQueueFingerprint,
   computeOriginalQueueSignature,
   extractOriginalVideoIds,
+  unwrapQueueRenderer,
   selectRepresentativeSeeds,
   type RawQueueItem,
 } from '../core/playlist-adapter';
@@ -42,7 +43,6 @@ const LOOKAHEAD_SLOTS = 2;
 const REMOTE_BLEND_BATCH_SIZE = 14;
 const LAUNCH_WINDOW_MS = 3600;
 const PRE_SWAP_GRACE_MS = 340;
-const EXPLICIT_TRACK_CLICK_SHIELD_MS = 3500;
 
 export class SmartShuffleController {
   private readonly queueAdapter = new YtmQueueAdapter();
@@ -56,8 +56,9 @@ export class SmartShuffleController {
   private settings: SmartShuffleSettings = { ...DEFAULT_SETTINGS };
   private uiMode: PlaybackMode = 'sequential';
   private knownPlaylistIds = new Set<string>();
-  private hydratedPlaylists = new Set<string>();
-  private blendedHydratedPlaylists = new Set<string>();
+  private playlistGeneration = 0;
+  private hasBlended = false;
+  private blendRetryAt = 0;
   private sessionInsertedIds = new Set<string>();
   private activePlaylistId: string | null = null;
   private lastRecordedTrackId: string | null = null;
@@ -76,9 +77,7 @@ export class SmartShuffleController {
   // Playlist launch session tracking (covers 2-phase YTM `/next` loads & same-playlist re-clicks)
   private launchStartedAtMs = 0;
   private launchWindowUntilMs = 0;
-  private lastExplicitTrackClickAtMs = 0;
   private preLaunchItemsRef: RawQueueItem[] | null = null;
-  private launchHopCompleted = false;
   private startJumpTimer: number | null = null;
   private startJumpNonce = 0;
 
@@ -138,7 +137,7 @@ export class SmartShuffleController {
   private handleDocumentClickCapture = (event: MouseEvent): void => {
     if (!this.settings.enabled) return;
     if (isExplicitTrackRowClick(event)) {
-      this.lastExplicitTrackClickAtMs = Date.now();
+      this.reconcileEpoch++;
       this.launchWindowUntilMs = 0;
       this.pendingStartTrackRandomize = false;
       this.cancelPendingStartJump();
@@ -158,7 +157,6 @@ export class SmartShuffleController {
     this.launchStartedAtMs = now;
     this.launchWindowUntilMs = now + LAUNCH_WINDOW_MS;
     this.preLaunchItemsRef = this.queueAdapter.getRawItemsRef();
-    this.launchHopCompleted = false;
     this.needsQueueShuffle = true;
     this.pendingStartTrackRandomize = true;
     this.lastShuffledSignature = null;
@@ -182,24 +180,9 @@ export class SmartShuffleController {
     }
   }
 
-  private shouldRandomizeFirstTrack(
-    snapshot: QueueSnapshot,
-    now: number = Date.now()
-  ): boolean {
-    if (!this.settings.enabled) return false;
-    if (now - this.lastExplicitTrackClickAtMs < EXPLICIT_TRACK_CLICK_SHIELD_MS) {
-      return false;
-    }
-    if (now < this.launchWindowUntilMs) {
-      return true;
-    }
-    // Outside an explicit playlist launch click, never auto-start a paused dormant tab
-    // and never interrupt a track the user is already >3.5s into listening to.
-    return (
-      snapshot.currentIndex === 0 &&
-      !this.queueAdapter.isPlaybackPaused() &&
-      this.queueAdapter.getPlaybackCurrentTime() < 3.5
-    );
+  private shouldRandomizeFirstTrack(now = Date.now()): boolean {
+    // A queue rewrite (including our own relocation) is never a new play intent.
+    return this.settings.enabled && now < this.launchWindowUntilMs;
   }
 
   private postToContent(msg: PageToContentMessage): void {
@@ -283,6 +266,7 @@ export class SmartShuffleController {
       this.syncUi();
 
       if (wasEnabled && !this.settings.enabled) {
+        this.launchWindowUntilMs = 0;
         this.reconcileEpoch++;
         this.cancelPendingStartJump();
         this.cleanupUnplayedRecommendations();
@@ -321,7 +305,8 @@ export class SmartShuffleController {
       this.needsQueueShuffle = true;
       this.lastShuffledSignature = null;
       this.pendingStartTrackRandomize = false;
-      this.blendedHydratedPlaylists.delete(this.activePlaylistId ?? '');
+      this.hasBlended = false;
+      this.blendRetryAt = 0;
       this.reconcileEpoch++;
       this.scheduleReconcile(40);
     }
@@ -364,6 +349,7 @@ export class SmartShuffleController {
     event.stopImmediatePropagation();
     this.uiMode = 'sequential';
     this.settings = { ...this.settings, enabled: false };
+    this.launchWindowUntilMs = 0;
     this.needsQueueShuffle = false;
     this.lastShuffledSignature = null;
     this.cancelPendingStartJump();
@@ -380,8 +366,7 @@ export class SmartShuffleController {
   private activateSmartShuffle(): void {
     this.needsQueueShuffle = true;
     this.lastShuffledSignature = null;
-    const snapshot = this.queueAdapter.getSnapshot();
-    this.pendingStartTrackRandomize = this.shouldRandomizeFirstTrack(snapshot);
+    this.pendingStartTrackRandomize = false;
     this.scheduleReconcile(140);
   }
 
@@ -400,14 +385,13 @@ export class SmartShuffleController {
   private hydratePlaylistInBackground(playlistId: string | null): void {
     if (
       !playlistId ||
-      playlistId.startsWith('RDAM') ||
-      this.hydratedPlaylists.has(playlistId)
+      playlistId.startsWith('RDAM')
     ) {
       return;
     }
-    this.hydratedPlaylists.add(playlistId);
+    const generation = this.playlistGeneration;
     void fetchPlaylistVideoIds(playlistId, 12).then((ids) => {
-      if (this.activePlaylistId !== playlistId || ids.length === 0) return;
+      if (generation !== this.playlistGeneration || ids.length === 0) return;
       for (const id of ids) {
         this.knownPlaylistIds.add(id);
       }
@@ -417,7 +401,7 @@ export class SmartShuffleController {
       if (
         this.settings.enabled &&
         ids.length > 25 &&
-        !this.blendedHydratedPlaylists.has(playlistId)
+        !this.hasBlended
       ) {
         this.scheduleReconcile(120);
       }
@@ -442,6 +426,7 @@ export class SmartShuffleController {
     const now = Date.now();
 
     if (snapshot.playlistId !== this.activePlaylistId) {
+      this.playlistGeneration++;
       this.reconcileEpoch++;
       this.activePlaylistId = snapshot.playlistId;
       this.knownPlaylistIds = extractOriginalVideoIds(snapshot);
@@ -450,15 +435,13 @@ export class SmartShuffleController {
         this.activePlaylistId,
         this.knownPlaylistIds
       );
-      this.blendedHydratedPlaylists.delete(this.activePlaylistId ?? '');
+      this.hasBlended = false;
+      this.blendRetryAt = 0;
       this.sessionInsertedIds.clear();
       this.recommendationProvider.reset(this.activePlaylistId);
       this.lastOriginalSignature = signature;
       this.lastShuffledSignature = null;
-      this.pendingStartTrackRandomize = this.shouldRandomizeFirstTrack(
-        snapshot,
-        now
-      );
+      this.pendingStartTrackRandomize = this.shouldRandomizeFirstTrack(now);
       this.needsQueueShuffle = this.settings.enabled;
       this.hydratePlaylistInBackground(this.activePlaylistId);
     } else {
@@ -480,7 +463,7 @@ export class SmartShuffleController {
         if (this.settings.enabled && !hasExtensionInserted) {
           this.needsQueueShuffle = true;
           this.lastShuffledSignature = null;
-          if (this.shouldRandomizeFirstTrack(snapshot, now)) {
+          if (this.shouldRandomizeFirstTrack(now)) {
             this.pendingStartTrackRandomize = true;
           }
         }
@@ -510,7 +493,7 @@ export class SmartShuffleController {
     const playlistId = snapshot.playlistId;
     if (
       !playlistId ||
-      this.shuffleDeck.getTotalKnownCount() <= snapshot.items.length
+      this.shuffleDeck.getTotalKnownCount() <= extractOriginalVideoIds(snapshot).size
     ) {
       return [];
     }
@@ -519,12 +502,14 @@ export class SmartShuffleController {
       playlistId,
       REMOTE_BLEND_BATCH_SIZE,
       liveIds,
-      avoidSet
+      avoidSet,
+      false
     );
     if (sampledIds.length === 0) return [];
-    this.blendedHydratedPlaylists.add(playlistId);
     try {
-      return await fetchQueueItemPayloads(sampledIds, REMOTE_BLEND_BATCH_SIZE);
+      const requested = new Set(sampledIds);
+      const items = await fetchQueueItemPayloads(sampledIds, REMOTE_BLEND_BATCH_SIZE);
+      return items.filter(item => requested.delete(unwrapQueueRenderer(item)?.videoId ?? ''));
     } catch {
       return [];
     }
@@ -532,7 +517,7 @@ export class SmartShuffleController {
 
   /**
    * Verified closed-loop start-track jumper:
-   * Retries up to 7 times across ~900ms until Redux `currentIndex` / playing `videoId`
+   * Polls for up to four seconds until Redux `currentIndex` / playing `videoId`
    * actually moves off Track #0 onto `chosenStartId`, then relocates skipped Track #0
    * to a random future position so `chosenStartId` becomes visual Row #0, and smoothly
    * releases transition mute in coordination with `YtmAudioFader`.
@@ -544,28 +529,46 @@ export class SmartShuffleController {
     chosenStartId: string,
     secondUpcomingId: string | undefined
   ): void {
+    // Consume before dispatch. YTM can publish a new queue before confirming playback.
+    this.launchWindowUntilMs = 0;
     this.cancelPendingStartJump();
     const nonce = this.startJumpNonce;
     const playlistKey = expectedPlaylistId ?? '__queue__';
     this.queueAdapter.beginTransitionMute(2400);
 
     let attempts = 0;
-    const maxAttempts = 7;
+    const deadline = Date.now() + 4000;
+    let dispatched = false;
+
+    // A late queue refresh can restore the skipped row after the player has
+    // already acknowledged nextVideo. Never issue another playback command.
+    const settleRows = (): void => {
+      if (nonce !== this.startJumpNonce || !this.settings.enabled) return;
+      const live = this.queueAdapter.getSnapshot();
+      if (live.isGenerating || live.playlistId !== expectedPlaylistId ||
+          live.currentIndex !== 1 || !live.items[0] || live.items[0].videoId !== skippedFirstVideoId ||
+          live.items[1]?.videoId !== chosenStartId) return;
+      if (this.queueAdapter.relocateSkippedFirstTrack(live.items[0].rawIndex ?? 0)) {
+        this.reconcileEpoch++;
+        this.lastOriginalSignature = computeOriginalQueueSignature(this.queueAdapter.getSnapshot());
+        this.scheduleReconcile(120);
+      }
+    };
 
     const finishJump = (confirmed: boolean): void => {
       if (nonce !== this.startJumpNonce) return;
       this.startJumpTimer = null;
       if (confirmed) {
-        this.launchHopCompleted = true;
         this.lastRecordedTrackId = chosenStartId;
         this.recordPlaylistStartTracks(
           playlistKey,
           secondUpcomingId ? [chosenStartId, secondUpcomingId] : [chosenStartId]
         );
-        // Move skipped Track #0 into a random later slot so chosenStartId sits cleanly at Row #0
-        if (expectedFromIndex === 0) {
-          this.queueAdapter.relocateSkippedFirstTrack(0);
-        }
+      }
+      if (expectedFromIndex === 0 && skippedFirstVideoId && dispatched) {
+        if (confirmed) settleRows();
+        window.setTimeout(settleRows, 650);
+        window.setTimeout(settleRows, 2200);
       }
       window.setTimeout(() => {
         if (nonce !== this.startJumpNonce) return;
@@ -582,40 +585,46 @@ export class SmartShuffleController {
       }
 
       const live = this.queueAdapter.getSnapshot();
+      if (Date.now() >= deadline) {
+        finishJump(false);
+        return;
+      }
+      if (attempts && (live.isGenerating || live.currentIndex < 0)) {
+        this.startJumpTimer = window.setTimeout(step, 140);
+        return;
+      }
       if (live.playlistId !== expectedPlaylistId) {
-        this.queueAdapter.releaseTransitionMute();
+        finishJump(false);
         return;
       }
 
       const liveCurrent = live.items[live.currentIndex];
-      // Success: playback has moved onto our randomized starter track (or moved past expectedFromIndex)
-      if (
-        liveCurrent?.videoId === chosenStartId ||
-        (liveCurrent?.videoId &&
-          skippedFirstVideoId &&
-          liveCurrent.videoId !== skippedFirstVideoId &&
-          !this.queueAdapter.hasUnshuffledUpcomingTracks())
-      ) {
+      if (liveCurrent?.videoId === chosenStartId) {
         finishJump(true);
+        return;
+      }
+      if (liveCurrent && liveCurrent.videoId !== skippedFirstVideoId) {
+        finishJump(false);
         return;
       }
 
       // If YTM's delayed `/next` arrived mid-jump and overwrote the queue with unshuffled tracks,
       // abort this jump and let reconcile() re-shuffle the fresh `/next` payload immediately!
-      if (this.queueAdapter.hasUnshuffledUpcomingTracks()) {
+      if (!attempts && this.queueAdapter.hasUnshuffledUpcomingTracks()) {
         this.needsQueueShuffle = true;
-        this.pendingStartTrackRandomize = true;
+        finishJump(false);
         this.scheduleReconcile(25);
         return;
       }
 
-      if (attempts >= maxAttempts) {
+      if (!attempts && (live.currentIndex !== expectedFromIndex ||
+          live.items[expectedFromIndex + 1]?.videoId !== chosenStartId)) {
         finishJump(false);
         return;
       }
 
       attempts++;
-      this.queueAdapter.advanceToNextTrack(chosenStartId);
+      if (attempts === 1) dispatched = this.queueAdapter.advanceToNextTrack(chosenStartId);
       this.startJumpTimer = window.setTimeout(step, attempts === 1 ? 85 : 140);
     };
 
@@ -628,6 +637,7 @@ export class SmartShuffleController {
       return;
     }
 
+    if (this.startJumpTimer !== null) return;
     this.isReconciling = true;
     try {
       let snapshot = this.queueAdapter.getSnapshot();
@@ -658,7 +668,6 @@ export class SmartShuffleController {
       const now = Date.now();
       if (
         now < this.launchWindowUntilMs &&
-        !this.launchHopCompleted &&
         this.preLaunchItemsRef !== null &&
         this.queueAdapter.getRawItemsRef() === this.preLaunchItemsRef &&
         now - this.launchStartedAtMs < PRE_SWAP_GRACE_MS
@@ -671,14 +680,16 @@ export class SmartShuffleController {
         this.queueAdapter.hasUnshuffledUpcomingTracks();
       const needsRemoteBlend =
         Boolean(snapshot.playlistId) &&
-        this.shuffleDeck.getTotalKnownCount() > snapshot.items.length &&
-        !this.blendedHydratedPlaylists.has(snapshot.playlistId!);
+        this.shuffleDeck.getTotalKnownCount() > extractOriginalVideoIds(snapshot).size &&
+        now >= this.blendRetryAt &&
+        (!this.hasBlended ||
+          snapshot.items.slice(snapshot.currentIndex + 1).filter(t => !t.isExtensionInserted).length <= 5);
 
       // If YTM's delayed `/next` overwrote the queue back to unshuffled Track #0 during an active launch window,
-      // re-arm start-track randomization even if an earlier optimistic hop already ran.
+      // keep the original launch intent until the first dispatch.
       if (
         unshuffledDetected &&
-        now < this.launchWindowUntilMs &&
+        this.shouldRandomizeFirstTrack(now) &&
         snapshot.currentIndex === 0
       ) {
         this.pendingStartTrackRandomize = true;
@@ -689,22 +700,32 @@ export class SmartShuffleController {
           this.lastShuffledSignature === null ||
           unshuffledDetected ||
           needsRemoteBlend) &&
-        snapshot.items.length > snapshot.currentIndex + 2
+        (needsRemoteBlend || snapshot.items.length > snapshot.currentIndex + 2)
       ) {
+        const blendOnly = !this.needsQueueShuffle && this.lastShuffledSignature !== null && !unshuffledDetected;
         this.needsQueueShuffle = false;
         const recentStarts =
           this.recentStartTracksByPlaylist.get(playlistKey) ?? [];
         const avoidSet = new Set(recentStarts);
 
+        const epoch = this.reconcileEpoch;
+        const fingerprint = computeLiveQueueFingerprint(snapshot);
         const extraRemoteItems = await this.fetchRemoteBlendItems(
           snapshot,
           avoidSet
         );
         // Re-snapshot after optional remote fetch
         snapshot = this.queueAdapter.getSnapshot();
+        if (!this.settings.enabled || epoch !== this.reconcileEpoch ||
+            snapshot.isGenerating || computeLiveQueueFingerprint(snapshot) !== fingerprint) {
+          this.needsQueueShuffle = this.settings.enabled;
+          this.pendingReconcile = this.settings.enabled;
+          return;
+        }
+        if (needsRemoteBlend && !extraRemoteItems.length) this.blendRetryAt = Date.now() + 30000;
 
         if (
-          snapshot.items.length > snapshot.currentIndex + 2 &&
+          ((!blendOnly && snapshot.items.length > snapshot.currentIndex + 2) || extraRemoteItems.length > 0) &&
           this.queueAdapter.shuffleUpcomingOriginalTracks(
             undefined,
             avoidSet,
@@ -712,6 +733,10 @@ export class SmartShuffleController {
           )
         ) {
           snapshot = this.queueAdapter.getSnapshot();
+          if (extraRemoteItems.length) {
+            this.hasBlended = true;
+            this.shuffleDeck.markPlayedOrQueued(extractOriginalVideoIds(snapshot));
+          }
           const newSig = computeOriginalQueueSignature(snapshot);
           this.lastOriginalSignature = newSig;
           this.lastShuffledSignature = newSig;
@@ -720,7 +745,7 @@ export class SmartShuffleController {
 
           const canJumpStart =
             this.pendingStartTrackRandomize &&
-            this.shouldRandomizeFirstTrack(snapshot, Date.now());
+            this.shouldRandomizeFirstTrack();
           this.pendingStartTrackRandomize = false;
 
           if (
